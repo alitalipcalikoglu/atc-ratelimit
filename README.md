@@ -86,7 +86,7 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md).
 
 ## Configuration
 
-Environment only; see [.env.example](.env.example). Required: `RATELIMIT_API_KEYS`. Notable: `POLICY_SEEDS` (`name=limit/window[+…]`, policies created at start when missing, never changed afterwards; the stack seeds the ones its gateway routes use), `MAX_LIMITS` (windows per policy), `MAX_WINDOW_SEC`, `MAX_COST`, `MAX_BATCH`, `CLEANUP_INTERVAL_SEC`, `STATS_RETENTION_DAYS`, `COUNTER_BACKEND` (`sqlite` default, or `memory`: counters in memory, flushed every `COUNTER_FLUSH_MS`, one process only; see "Scaling model"), `RATE_LIMIT_MAX` (the service's own per-key limit), `TRUST_PROXY`, `TLS_CERT_PATH` / `TLS_KEY_PATH`.
+Environment only; see [.env.example](.env.example). Required: `RATELIMIT_API_KEYS`. Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`; `30s` and the other duration forms are accepted) is how long the audit backlog may keep being delivered after SIGTERM; the force-exit budget is 5 000 + `COUNTER_FLUSH_MS` + `AUDIT_DRAIN_MS` + 5 000 = 16 000 ms by default and PM2's `kill_timeout` (20 000) must stay above it, see [docs/READINESS.md](docs/READINESS.md). Notable: `POLICY_SEEDS` (`name=limit/window[+…]`, policies created at start when missing, never changed afterwards; the stack seeds the ones its gateway routes use), `MAX_LIMITS` (windows per policy), `MAX_WINDOW_SEC`, `MAX_COST`, `MAX_BATCH`, `CLEANUP_INTERVAL_SEC`, `STATS_RETENTION_DAYS`, `COUNTER_BACKEND` (`sqlite` default, or `memory`: counters in memory, flushed every `COUNTER_FLUSH_MS`, one process only; see "Scaling model"), `RATE_LIMIT_MAX` (the service's own per-key limit), `TRUST_PROXY`, `TLS_CERT_PATH` / `TLS_KEY_PATH`.
 
 ## Security notes
 

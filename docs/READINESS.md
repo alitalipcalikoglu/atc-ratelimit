@@ -57,11 +57,14 @@ Read-only, no mutation, no discarded work, safe to poll at any interval.
 ## Graceful shutdown
 `SIGTERM`/`SIGINT` → `Application.shutdown(reason)` (idempotent guard). Order: stop the
 `CleanupWorker` (`this.worker.stop()`) → `await this.app.close()` (drain in-flight HTTP requests,
-including in-progress checks) → `await this.audit.close()` (stop timer, final flush) →
-`this.db.close()`. A `30_000`ms unref'd force-exit timer runs in parallel. `unhandledRejection`
-routes through the same graceful path; `uncaughtException` calls `process.exit(1)` immediately,
-skipping drain and final audit flush. PM2 `kill_timeout: 35000`ms — 5s above the internal 30s
-force-exit, same numbers and comment as `atc-flags`/`atc-shortlink`.
+including in-progress checks) → stop the memory counter backend (last flush) → `await this.audit.drain({
+timeoutMs: AUDIT_DRAIN_MS })` (keeps delivering the buffered audit events with backoff until the buffer
+is empty or the budget is spent) → `await this.audit.close()` (one last request per pending batch, no
+backoff; what still fails is lost and logged once) → `this.db.close()`. The force-exit timer is derived,
+not fixed: `Config.forceExitMs` = 5 000 (request drain) + `COUNTER_FLUSH_MS` (1 000) + `AUDIT_DRAIN_MS`
+(5 000) + 5 000 margin = 16 000 ms by default. `unhandledRejection` routes through the same graceful
+path and exits 1; `uncaughtException` calls `process.exit(1)` immediately, skipping drain and final
+audit flush. PM2 `kill_timeout: 20000`ms stays above the default force-exit (`test/shutdown.test.js`).
 
 ## Resource limits
 - `BODY_LIMIT` (env, default `65_536` bytes).

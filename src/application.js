@@ -56,12 +56,14 @@ export class Application {
     this.app = app;
     if (seeded.length) app.log.info({ policies: seeded }, 'policies created from POLICY_SEEDS');
     const { shutdown } = Lifecycle.install({
-      forceExitMs: 30_000,
+      // Order and budget: core README "Shutdown order"; forceExitMs is derived in Config, kill_timeout in ecosystem.config.cjs exceeds it.
+      forceExitMs: config.forceExitMs,
       log: app.log,
       steps: [
         () => this.worker?.stop(),
         () => this.app?.close(),
         () => { if (this.backend instanceof MemoryCounterBackend) this.backend.stop(); },
+        async () => { const left = await this.audit.drain({ timeoutMs: config.auditDrainMs }); if (left.pending) app.log.warn(left, 'audit backlog not delivered within AUDIT_DRAIN_MS; the remaining events are lost'); },
         () => this.audit.close(),
         () => this.db.close(),
       ],
