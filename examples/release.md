@@ -1,6 +1,6 @@
 # Release
 
-Checks happen before the work. When the work then fails for a reason that is not the caller's fault (upstream down, a lost database connection), the units should not stay spent. Release gives them back to the window that was actually consumed — pass back the check's `consumedAt` so a release arriving after a window boundary still credits the right bucket.
+Checks happen before the work. `consumedAt` must lie within the last two spans of the policy's longest window and not in the future (5 s of skew allowed); anything else is `400 INVALID_CONSUMED_AT`, because such a release could not credit any window that still counts. When the work then fails for a reason that is not the caller's fault (upstream down, a lost database connection), the units should not stay spent. Release gives them back to the window that was actually consumed — pass back the check's `consumedAt` so a release arriving after a window boundary still credits the right bucket.
 
 ```bash
 rcurl -X POST $RL/v1/check -d '{ "policy": "export", "subject": "user_42" }'

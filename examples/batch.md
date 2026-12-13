@@ -26,7 +26,8 @@ rcurl -X POST $RL/v1/check/batch -d '{
 - `allowed` is the batch decision. When any check denies, every result reports `allowed: false` and no counter moves; the entry with `retryAfter > 0` (or `blocked: true`) is the one that denied.
 - When the batch is allowed, every check is consumed in one transaction.
 - Each entry counts as one decision in the statistics of its policy, allowed or denied together with the batch.
-- The same `policy` + `subject` pair may appear once per batch (`400 DUPLICATE_CHECK`). At most `MAX_BATCH` (20) entries.
+- The same `policy` + `subject` pair may appear once per batch (`400 DUPLICATE_CHECK`). At most `MAX_BATCH` (20) entries (`413 BATCH_TOO_LARGE`, normally caught by validation as `400`).
+- A denied batch consumes nothing; every entry then reports `allowed: false`, its current state and one shared `retryAfter` (the wait for the whole batch, `null` when a blocked subject can never pass).
 - `"peek": true` applies to the whole batch.
 
 For headers, take the entry with the least `remaining` among allowed results, or the denying entry.

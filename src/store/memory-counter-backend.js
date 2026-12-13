@@ -76,7 +76,32 @@ export class MemoryCounterBackend extends CounterBackend {
     } catch (err) {
       this.flushErrors++;
       this.onError(err);
+      this.#flushOneByOne(keys, decisions);
     }
+  }
+
+  /**
+   * After a failed batch flush: write each row on its own so one bad row (a policy deleted under
+   * it, a constraint) cannot hold every other counter and statistic hostage until restart. A row
+   * that fails on its own with a constraint error is dropped; any other error keeps it for the next try.
+   * @param {string[]} keys @param {{ policy: string, hourStart: number, allowed: number, denied: number }[]} decisions
+   */
+  #flushOneByOne(keys, decisions) {
+    const constraint = (/** @type {unknown} */ e) => /constraint/i.test(e instanceof Error ? e.message : String(e));
+    for (const k of keys) {
+      const row = this.map.get(k);
+      if (!row) { this.dirty.delete(k); continue; }
+      try { this.counters.flush([row], []); this.dirty.delete(k); } catch (e) { if (constraint(e)) { this.map.delete(k); this.dirty.delete(k); } }
+    }
+    for (const [k, d] of this.decisions) {
+      try { this.counters.flush([], [d]); this.decisions.delete(k); } catch (e) { if (constraint(e)) this.decisions.delete(k); }
+    }
+  }
+
+  /** @param {string} policy */
+  forget(policy) {
+    for (const [k, r] of this.map) if (r.policy === policy) { this.map.delete(k); this.dirty.delete(k); }
+    for (const [k, d] of this.decisions) if (d.policy === policy) this.decisions.delete(k);
   }
 
   /** @param {string} policy @param {string} subject @param {number} window @param {number} start */

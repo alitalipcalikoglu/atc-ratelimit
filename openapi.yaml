@@ -220,11 +220,14 @@ paths:
         first out-of-scope policy found gets `403 FORBIDDEN`).
 
 
-        `400 DUPLICATE_CHECK` is a genuinely overloaded error code with two unrelated trigger
-        conditions — do not assume it always means a literal duplicate: (1) the batch has more than
-        `MAX_BATCH` entries (config-configurable, default 20 — note the request body schema itself
-        allows up to 100 entries, so a batch that passes JSON-Schema validation can still be
-        rejected here), or (2) the same `(policy, subject)` pair appears twice in `checks`.
+        `400 DUPLICATE_CHECK`: the same `(policy, subject)` pair appears twice in `checks`.
+        `413 BATCH_TOO_LARGE`: more than `MAX_BATCH` entries (default 20; the body schema's
+        `maxItems` is set to the configured value at runtime, so an oversized batch is normally a
+        `400 VALIDATION_FAILED` before it reaches the domain).
+
+        When the batch is denied every entry answers `allowed: false` with the state as it stands
+        (nothing was consumed) and the same `retryAfter`: the wait after which the whole batch may
+        be retried, `null` when a blocked subject means it never can.
       x-required-role: check
       x-policy-scoped: true
       requestBody:
@@ -250,8 +253,7 @@ paths:
         '400':
           description: >-
             Validation failed, a cost could never fit one of the effective windows
-            (`COST_TOO_HIGH`), or `DUPLICATE_CHECK` — see this operation's description for its two
-            distinct trigger conditions.
+            (`COST_TOO_HIGH`), or the same pair twice (`DUPLICATE_CHECK`).
           content:
             application/json:
               schema:

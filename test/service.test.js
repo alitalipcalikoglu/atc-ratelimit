@@ -69,7 +69,7 @@ test('Service: batch checks are all-or-nothing', () => {
   assert.equal(service.usage('api', 'u1').decision.limits[0].used, 1, 'denied batch consumed nothing');
   assert.equal(service.tally.get('api')?.denied, 1, 'but counts as a denied decision');
   assert.throws(() => service.checkMany([...checks, { policy: 'api', subject: 'u1' }]), (e) => e instanceof RateLimitError && e.code === 'DUPLICATE_CHECK');
-  assert.throws(() => service.checkMany([{ policy: 'api', subject: 'a' }, { policy: 'api', subject: 'b' }, { policy: 'api', subject: 'c' }, { policy: 'api', subject: 'd' }]), /at most 3/);
+  assert.throws(() => service.checkMany([{ policy: 'api', subject: 'a' }, { policy: 'api', subject: 'b' }, { policy: 'api', subject: 'c' }, { policy: 'api', subject: 'd' }]), (e) => e instanceof RateLimitError && e.code === 'BATCH_TOO_LARGE' && /at most 3/.test(e.message));
 });
 
 test('Service: usage, reset, top, stats, cleanup and policy removal', () => {
@@ -168,4 +168,51 @@ test('seedPolicies creates missing policies once and never touches existing ones
   service.updatePolicy('auth-public', { limits: [{ limit: 5, window: 60 }] });
   assert.deepEqual(service.seedPolicies([{ name: 'auth-public', limits: [{ limit: 20, window: 60 }] }, { name: 'other', limits: [{ limit: 1, window: 1 }] }]), ['other']);
   assert.equal(JSON.parse(service.getPolicy('auth-public').limits)[0].limit, 5, 'an operator change survives a restart');
+});
+
+test('Service: deleting a policy forgets its in-memory counters so the next flush succeeds (memory backend)', async () => {
+  const { MemoryCounterBackend } = await import('../src/store/memory-counter-backend.js');
+  const { Database } = await import('../src/db.js');
+  const { PolicyStore } = await import('../src/store/policy-store.js');
+  const { OverrideStore } = await import('../src/store/override-store.js');
+  const { CounterStore } = await import('../src/store/counter-store.js');
+  const { testConfig } = await import('./helpers.js');
+  const { RateLimitService } = await import('../src/domain/rate-limit-service.js');
+  const db = new Database(':memory:');
+  const counters = new CounterStore(db);
+  const errors = /** @type {unknown[]} */ ([]);
+  const backend = new MemoryCounterBackend(counters, { flushMs: 60_000, now: () => Date.parse('2026-09-17T10:00:00Z'), onError: (e) => errors.push(e) });
+  const service = new RateLimitService({ backend, policies: new PolicyStore(db), overrides: new OverrideStore(db), options: testConfig(), now: () => Date.parse('2026-09-17T10:00:00Z') });
+  service.createPolicy({ name: 'gone', limits: API }, 'admin');
+  service.createPolicy({ name: 'kept', limits: API }, 'admin');
+  service.check({ policy: 'gone', subject: 'u1' });
+  service.check({ policy: 'kept', subject: 'u1' });
+  service.removePolicy('gone');
+  backend.flush();
+  assert.deepEqual([errors, backend.flushErrors, backend.dirty.size, backend.decisions.size], [[], 0, 0, 0]);
+  assert.equal(counters.total(), API.length, 'the kept policy\'s counters reached the disk');
+  assert.equal(service.usage('kept', 'u1').decision.limits[0].used, 1);
+});
+
+test('Service: a denied batch reports current state and one shared retryAfter; a blocked subject makes it null', () => {
+  const { service } = testService();
+  service.createPolicy({ name: 'api', limits: [{ window: 60, limit: 5 }] }, 'admin');
+  service.createPolicy({ name: 'login', limits: [{ window: 60, limit: 1 }] }, 'admin');
+  const checks = [{ policy: 'api', subject: 'u1' }, { policy: 'login', subject: 'u1' }];
+  service.checkMany(checks);
+  const r = service.checkMany(checks);
+  assert.equal(r.allowed, false);
+  assert.deepEqual(r.results.map((d) => [d.allowed, d.remaining, d.retryAfter]), [[false, 4, 60], [false, 0, 60]], 'api still has 4 left (nothing consumed), both wait for login');
+  service.setOverride('login', 'u1', { limits: [{ window: 60, limit: 0 }] }, 'admin');
+  assert.deepEqual(service.checkMany(checks).results.map((d) => d.retryAfter), [null, null]);
+});
+
+test('Service: release rejects a consumedAt in the future or older than two spans of the longest window', () => {
+  const { service, clock } = testService();
+  service.createPolicy({ name: 'api', limits: [{ window: 60, limit: 5 }] }, 'admin');
+  const d = service.check({ policy: 'api', subject: 'u1' });
+  const at = (/** @type {number} */ ms) => new Date(ms).toISOString();
+  assert.throws(() => service.release({ policy: 'api', subject: 'u1', consumedAt: at(clock.t + 10_000) }), (e) => e instanceof RateLimitError && e.code === 'INVALID_CONSUMED_AT');
+  assert.throws(() => service.release({ policy: 'api', subject: 'u1', consumedAt: at(clock.t - 121_000) }), (e) => e instanceof RateLimitError && e.code === 'INVALID_CONSUMED_AT');
+  assert.equal(service.release({ policy: 'api', subject: 'u1', consumedAt: at(d.consumedAt) }).remaining, 5);
 });

@@ -101,6 +101,16 @@ export class CounterBackend {
   }
 
   /**
+   * Forget everything held for a policy that is being deleted: counters and pending decision deltas.
+   * The SQLite rows go with the policy's cascade; a backend with its own state must drop it here,
+   * otherwise its next flush references a policy that no longer exists.
+   * @param {string} policy
+   */
+  forget(policy) {
+    throw new Error('CounterBackend.forget: not implemented');
+  }
+
+  /**
    * Subjects with the highest sliding-window usage of one window right now.
    * @param {string} policy @param {number} window @param {number} curStart @param {number} weight @param {number} limit
    * @returns {{ subject: string, used: number }[]}

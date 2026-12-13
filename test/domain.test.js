@@ -21,6 +21,7 @@ test('SlidingWindow: retry hints', () => {
   const blocked = SlidingWindow.state({ window: 60, limit: 0 }, 0, 0, T, 1);
   assert.deepEqual([blocked.allowed, blocked.remaining, blocked.retryAfter], [false, 0, null]);
   assert.equal(SlidingWindow.state(L, 0, 10, T, 0).allowed, true, 'cost 0 only observes');
+  assert.equal(SlidingWindow.state({ window: 60, limit: 0 }, 0, 0, T, 0).allowed, false, 'a block refuses even a zero-cost check');
 });
 
 test('Limits: normalises and rejects', () => {

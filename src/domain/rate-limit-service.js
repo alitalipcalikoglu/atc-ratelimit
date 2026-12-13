@@ -37,6 +37,9 @@ import { SlidingWindow } from './sliding-window.js';
  * only the ratelimit process's own clock matters, since it alone decides window membership).
  */
 export class RateLimitService {
+  /** Tolerated clock difference between a caller's `consumedAt` and this service's clock. */
+  static CLOCK_SKEW_MS = 5_000;
+
   /**
    * @param {object} deps
    * @param {CounterBackend} deps.backend
@@ -104,6 +107,7 @@ export class RateLimitService {
   /** Delete a policy with its overrides, counters and statistics. @param {string} name */
   removePolicy(name) {
     this.policies.require(name);
+    this.backend.forget(name);
     this.policies.delete(name);
     this.tally.delete(name);
   }
@@ -155,7 +159,7 @@ export class RateLimitService {
    * @returns {{ allowed: boolean, results: Decision[] }}
    */
   checkMany(inputs, { peek = false } = {}) {
-    if (inputs.length > this.options.maxBatch) throw new RateLimitError('DUPLICATE_CHECK', `at most ${this.options.maxBatch} checks per request`);
+    if (inputs.length > this.options.maxBatch) throw new RateLimitError('BATCH_TOO_LARGE', `at most ${this.options.maxBatch} checks per request`);
     const seen = new Set();
     for (const c of inputs) {
       const key = `${c.policy}\n${c.subject}`;
@@ -182,7 +186,15 @@ export class RateLimitService {
         this.#count(r.policy, allowed);
       }
     }
-    return { allowed, results: decisions.map((d) => (allowed || peek ? d : { ...d, allowed: false })) };
+    if (allowed || peek) return { allowed, results: decisions };
+    // Denied as a whole: nothing was consumed, so each entry reports the state as it stands (not the
+    // post-cost figures of a consumption that never happened) and the wait after which the whole
+    // batch may be retried; `null` when a blocked subject means it never can.
+    const { states: current } = this.backend.checkAndConsume(resolved.map((r) => ({ policy: r.policy, subject: r.subject, cost: 0, limits: r.limits })), now, { peek: true });
+    const waits = decisions.filter((d) => !d.allowed).map((d) => d.retryAfter);
+    const retryAfter = waits.includes(null) ? null : Math.max(0, ...waits.map((w) => /** @type {number} */ (w)));
+    const results = resolved.map((r, i) => ({ ...this.#toDecision(r.policy, r.subject, r.cost, r.limits, r.source, current[i], now), allowed: false, retryAfter, limits: decisions[i].limits }));
+    return { allowed, results };
   }
 
   /**
@@ -207,6 +219,10 @@ export class RateLimitService {
     }
     const row = this.policies.require(input.policy);
     const { limits, source } = this.#effective(row, input.subject, now);
+    // A release can only credit a window that can still matter: anything older than two spans of the
+    // longest window is gone from every sliding computation, and a future instant was never consumed.
+    const span = Math.max(...limits.map((l) => l.window)) * 1000;
+    if (consumedAt > now + RateLimitService.CLOCK_SKEW_MS || consumedAt < now - 2 * span) throw new RateLimitError('INVALID_CONSUMED_AT', 'consumedAt must lie within the last two spans of the longest window and not in the future');
     const states = this.backend.release(row.name, input.subject, limits, consumedAt, cost, now);
     return this.#toDecision(row.name, input.subject, 0, limits, source, states, now);
   }

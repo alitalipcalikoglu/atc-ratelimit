@@ -38,7 +38,8 @@ export class SlidingWindow {
     // Integer numerator before the single division: prev * 40000 / 60000 is exactly 2 for prev 3,
     // where prev * (40000 / 60000) would land a hair above 2 and deny a request that fits.
     const used = (prev * (w - (now - start))) / w + cur;
-    const allowed = used + cost <= l.limit;
+    // A zero limit is a block: not even a zero-cost check passes it.
+    const allowed = l.limit > 0 && used + cost <= l.limit;
     const resetAt = start + w;
     /** @type {number|null} */
     let retryAfter = 0;

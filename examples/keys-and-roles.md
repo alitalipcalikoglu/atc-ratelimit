@@ -45,7 +45,8 @@ curl -s -H "Authorization: Bearer $SHOP" -H "Content-Type: application/json" $RL
 | 400 | `INVALID_JSON` | Body is not JSON |
 | 400 | `INVALID_LIMITS` | Empty limits, duplicate window, out of range, bad `expiresAt` |
 | 400 | `COST_TOO_HIGH` | Cost above `MAX_COST` or above a window's limit |
-| 400 | `DUPLICATE_CHECK` | Same policy and subject twice in a batch, or too many entries |
+| 400 | `DUPLICATE_CHECK` | Same policy and subject twice in a batch |
+| 413 | `BATCH_TOO_LARGE` | More than `MAX_BATCH` entries in a batch |
 | 400 | `UNKNOWN_WINDOW` | `top?window=` is not a window of the policy |
 | 401 | `UNAUTHORIZED` | Missing or unknown bearer secret |
 | 403 | `FORBIDDEN` | Role or policy scope does not allow the call |

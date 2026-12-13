@@ -108,7 +108,7 @@ export class RateLimitApi {
       ApiKeyAuth.assertPolicy(request.apiKey, b.policy);
       return Views.decision(s.check(b, { peek: b.peek }));
     });
-    api.post('/check/batch', { ...check, schema: { body: Schemas.checkBatch } }, async (request) => {
+    api.post('/check/batch', { ...check, schema: { body: Schemas.checkBatchBounded(this.config.maxBatch) } }, async (request) => {
       const b = /** @type {{ checks: import('../types.js').CheckInput[], peek?: boolean }} */ (request.body);
       for (const c of b.checks) ApiKeyAuth.assertPolicy(request.apiKey, c.policy);
       const r = s.checkMany(b.checks, { peek: b.peek });

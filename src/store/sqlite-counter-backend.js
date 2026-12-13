@@ -78,6 +78,9 @@ export class SqliteCounterBackend extends CounterBackend {
     return this.counters.reset(policy, subject);
   }
 
+  /** Nothing to do: the policy's rows go with its `ON DELETE CASCADE`. @param {string} _policy */
+  forget(_policy) {}
+
   /** @param {string} policy @param {number} window @param {number} curStart @param {number} weight @param {number} limit */
   top(policy, window, curStart, weight, limit) {
     return this.counters.top(policy, window, curStart, weight, limit);

@@ -17,6 +17,11 @@ export class Schemas {
 
   static check = Schemas.body(['policy', 'subject'], { policy: Schemas.name, subject: Schemas.subject, cost: Schemas.cost, peek: { type: 'boolean' } });
   static checkBatch = Schemas.body(['checks'], { checks: { type: 'array', minItems: 1, maxItems: 100, items: Schemas.body(['policy', 'subject'], { policy: Schemas.name, subject: Schemas.subject, cost: Schemas.cost }) }, peek: { type: 'boolean' } });
+
+  /** `checkBatch` with `maxItems` set to the configured `MAX_BATCH`, so an oversized batch fails validation rather than reaching the domain. @param {number} maxBatch */
+  static checkBatchBounded(maxBatch) {
+    return { ...Schemas.checkBatch, properties: { ...Schemas.checkBatch.properties, checks: { ...Schemas.checkBatch.properties.checks, maxItems: maxBatch } } };
+  }
   static release = Schemas.body(['policy', 'subject'], { policy: Schemas.name, subject: Schemas.subject, cost: { type: 'integer', minimum: 1 }, consumedAt: { type: 'string', maxLength: 40 } });
   static createPolicy = Schemas.body(['name', 'limits'], { name: Schemas.name, description: Schemas.description, limits: Schemas.limits });
   static patchPolicy = { type: 'object', additionalProperties: false, minProperties: 1, properties: { description: Schemas.description, limits: Schemas.limits } };

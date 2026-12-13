@@ -142,3 +142,11 @@ test('API: release consumedAt round-trip across a window boundary', async (t) =>
   const bad = await app.inject({ method: 'POST', url: '/v1/release', headers: bearer(CHECK_KEY), payload: { policy: 'api', subject: 'u1', consumedAt: 'not a date' } });
   assert.deepEqual([bad.statusCode, json(bad).error.code], [400, 'INVALID_CONSUMED_AT']);
 });
+
+test('API: a batch over MAX_BATCH fails validation (400)', async (t) => {
+  const { app } = await buildApp({ MAX_BATCH: '2' });
+  t.after(() => app.close());
+  await app.inject({ method: 'PUT', url: '/v1/policies/api', headers: bearer(RW_KEY), payload: { limits: [{ window: 60, limit: 5 }] } });
+  const res = await app.inject({ method: 'POST', url: '/v1/check/batch', headers: bearer(RW_KEY), payload: { checks: [{ policy: 'api', subject: 'a' }, { policy: 'api', subject: 'b' }, { policy: 'api', subject: 'c' }] } });
+  assert.deepEqual([res.statusCode, res.json().error.code], [400, 'VALIDATION_FAILED']);
+});
