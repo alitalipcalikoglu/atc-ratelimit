@@ -49,17 +49,44 @@
  * @typedef {object} PolicyRow
  * @property {string} name
  * @property {string} description
- * @property {string} limits        JSON {@link Limit}[] sorted by window.
+ * @property {string} limits        JSON {@link Limit}[] sorted by window; `[]` for bucket algorithms.
+ * @property {'sliding'|'token_bucket'|'leaky_bucket'} algorithm
+ * @property {number|null} capacity        Bucket size (token and leaky bucket).
+ * @property {number|null} refill_per_sec  Token bucket refill rate.
+ * @property {number|null} drain_per_sec   Leaky bucket drain rate.
+ * @property {number} dry_run               1: count and report `wouldDeny`, never deny.
  * @property {string} created_by
  * @property {number} created_at
  * @property {number} updated_at
  */
 
 /**
+ * @typedef {object} BucketSpec
+ * @property {'token'|'leaky'} kind
+ * @property {number} capacity
+ * @property {number} rate          Units per second (refill for token, drain for leaky).
+ */
+
+/**
+ * Stored bucket state: tokens left (token) or water level (leaky) at `updatedAt`.
+ * @typedef {{ level: number, updatedAt: number, idleAt?: number }} BucketState
+ */
+
+/**
+ * @typedef {object} BlockRow
+ * @property {string} policy
+ * @property {string} subject
+ * @property {string} reason
+ * @property {number|null} expires_at
+ * @property {string} created_by
+ * @property {number} created_at
+ */
+
+/**
  * @typedef {object} OverrideRow
  * @property {string} policy
  * @property {string} subject
- * @property {string} limits        JSON {@link Limit}[].
+ * @property {string} limits        JSON {@link Limit}[] (sliding policy) or `{ capacity, rate }` (bucket policy).
  * @property {string} note
  * @property {number|null} expires_at
  * @property {string} created_by
@@ -102,6 +129,10 @@
  * @property {boolean} allowed
  * @property {number} cost
  * @property {'policy'|'override'} source
+ * @property {'sliding'|'token_bucket'|'leaky_bucket'} algorithm
+ * @property {boolean} dryRun       The policy is in dry-run: `allowed` is always true for it.
+ * @property {boolean} wouldDeny    Whether enforcement would have denied this check (dry-run reports it).
+ * @property {'blocked'|'limited'|null} reason  Why `allowed` is false; null when allowed.
  * @property {boolean} blocked
  * @property {number} limit         Of the most restrictive window.
  * @property {number} remaining

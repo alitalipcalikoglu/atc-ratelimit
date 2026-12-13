@@ -1,4 +1,5 @@
 import { CounterBackend } from '../domain/counter-backend.js';
+import { Bucket } from '../domain/bucket.js';
 import { SlidingWindow } from '../domain/sliding-window.js';
 
 /** @typedef {import('../domain/counter-backend.js').ResolvedCheck} ResolvedCheck */
@@ -47,23 +48,35 @@ export class SqliteCounterBackend extends CounterBackend {
   /** @param {ResolvedCheck[]} checks @param {number} now @param {{ peek?: boolean }} [opts] */
   checkAndConsume(checks, now, { peek = false } = {}) {
     return this.db.transaction(() => {
-      const states = checks.map((c) => c.limits.map((l) => {
+      const buckets = checks.map((c) => (c.bucket ? this.counters.bucket(c.policy, c.subject) : null));
+      const states = checks.map((c, i) => (c.bucket ? [Bucket.state(c.bucket, buckets[i], now, c.cost)] : c.limits.map((l) => {
         const { prev, cur } = this.counters.pair(c.policy, c.subject, l.window, SlidingWindow.start(l, now));
         return SlidingWindow.state(l, prev, cur, now, c.cost);
-      }));
-      const allowed = states.every((row) => row.every((s) => s.allowed));
+      })));
+      const own = states.map((row) => row.every((s) => s.allowed));
+      // Dry-run (soft) checks never deny the batch; they are consumed only when they fit on their own.
+      const allowed = checks.every((c, i) => c.soft || own[i]);
       if (allowed && !peek) {
         for (let i = 0; i < checks.length; i++) {
           const c = checks[i];
-          for (const l of c.limits) this.counters.add(c.policy, c.subject, l.window, SlidingWindow.start(l, now), c.cost);
+          if (c.soft && !own[i]) continue;
+          if (c.bucket) this.counters.setBucket(c.policy, c.subject, /** @type {Required<import('../types.js').BucketState>} */ (Bucket.apply(c.bucket, buckets[i], now, c.cost)));
+          else for (const l of c.limits) this.counters.add(c.policy, c.subject, l.window, SlidingWindow.start(l, now), c.cost);
         }
       }
       return { allowed, states };
     });
   }
 
-  /** @param {string} policy @param {string} subject @param {Limit[]} limits @param {number} consumedAt @param {number} cost @param {number} now */
-  release(policy, subject, limits, consumedAt, cost, now) {
+  /** @param {string} policy @param {string} subject @param {Limit[]} limits @param {number} consumedAt @param {number} cost @param {number} now @param {import('../types.js').BucketSpec|null} [bucket] */
+  release(policy, subject, limits, consumedAt, cost, now, bucket = null) {
+    if (bucket) {
+      return this.db.transaction(() => {
+        const next = /** @type {Required<import('../types.js').BucketState>} */ (Bucket.apply(bucket, this.counters.bucket(policy, subject), now, -cost));
+        this.counters.setBucket(policy, subject, next);
+        return [Bucket.state(bucket, next, now, 0)];
+      });
+    }
     return this.db.transaction(() => {
       for (const l of limits) this.counters.release(policy, subject, l.window, SlidingWindow.start(l, consumedAt), cost);
       return limits.map((l) => {
@@ -76,6 +89,16 @@ export class SqliteCounterBackend extends CounterBackend {
   /** @param {string} policy @param {string} subject */
   reset(policy, subject) {
     return this.counters.reset(policy, subject);
+  }
+
+  /** @param {string} policy */
+  resetAll(policy) {
+    return this.counters.resetAll(policy);
+  }
+
+  /** @param {string} policy @param {import('../types.js').BucketSpec} spec @param {number} now @param {number} limit */
+  topBuckets(policy, spec, now, limit) {
+    return this.counters.topBuckets(policy, spec, now, limit);
   }
 
   /** Nothing to do: the policy's rows go with its `ON DELETE CASCADE`. @param {string} _policy */

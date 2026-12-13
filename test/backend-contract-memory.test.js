@@ -15,7 +15,7 @@ const limits = [{ window: 60, limit: 5 }];
 
 function setup() {
   const db = new Database(':memory:');
-  new PolicyStore(db).insert({ name: 'api', description: '', limits: '[]', created_by: 'test', created_at: 0, updated_at: 0 });
+  new PolicyStore(db).insert({ name: 'api', description: '', limits: '[]', algorithm: 'sliding', capacity: null, refill_per_sec: null, drain_per_sec: null, dry_run: 0, created_by: 'test', created_at: 0, updated_at: 0 });
   const store = new CounterStore(db);
   return { db, store, backend: new MemoryCounterBackend(store, { flushMs: 1_000, now: () => T }) };
 }

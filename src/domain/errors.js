@@ -14,6 +14,9 @@ export class RateLimitError extends Error {
     INVALID_CONSUMED_AT: 400,
     UNKNOWN_WINDOW: 400,
     FORBIDDEN: 403,
+    BLOCK_NOT_FOUND: 404,
+    INVALID_BLOCK: 400,
+    INVALID_CURSOR: 400,
   };
 
   /**

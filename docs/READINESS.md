@@ -162,7 +162,13 @@ after that backup are lost and callers checking against a policy created after t
   (used by `GET /v1/policies/:name/stats` and `GET /v1/stats`, which read `counters.series`/
   `counters.totals` from the database) — **the `/metrics` total and the `/v1/stats` total can
   disagree after any restart**, since one is process-local and the other is durable.
-- `ratelimit_counters` — durable, `SELECT COUNT(*) FROM counters` (live window-counter row count).
+- `ratelimit_dry_run_denials_total{policy}` — **process-local**: checks a dry-run policy would have
+  denied (`RateLimitService.dryRunDenials`); a series exists for every dry-run policy, at 0 until the
+  first would-be denial.
+- `ratelimit_blocked_checks_total{policy}` — **process-local**: checks refused because the subject
+  is blocked (`RateLimitService.blockedChecks`).
+- `ratelimit_blocks{policy}` — durable, blocks in force (`BlockStore.counts`).
+- `ratelimit_counters` — durable, live window-counter rows plus bucket rows.
 - `ratelimit_db_bytes` — durable, `Database.sizeBytes()` (`page_count * page_size`).
 - `ratelimit_process_uptime_seconds` — process-local, resets on restart.
 

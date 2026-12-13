@@ -4,6 +4,7 @@ import { RateLimitService } from '../src/domain/rate-limit-service.js';
 import { RateLimitApi } from '../src/http/rate-limit-api.js';
 import { CounterStore } from '../src/store/counter-store.js';
 import { OverrideStore } from '../src/store/override-store.js';
+import { BlockStore } from '../src/store/block-store.js';
 import { PolicyStore } from '../src/store/policy-store.js';
 import { SqliteCounterBackend } from '../src/store/sqlite-counter-backend.js';
 
@@ -40,8 +41,9 @@ export function testService(overrides) {
   const overridesStore = new OverrideStore(db);
   const counters = new CounterStore(db);
   const backend = new SqliteCounterBackend(db, counters);
-  const service = new RateLimitService({ backend, policies, overrides: overridesStore, options: config, now: () => clock.t });
-  return { config, db, policies, overrides: overridesStore, counters, backend, service, clock };
+  const blocks = new BlockStore(db);
+  const service = new RateLimitService({ backend, policies, overrides: overridesStore, blocks, options: config, now: () => clock.t });
+  return { config, db, policies, overrides: overridesStore, blocks, counters, backend, service, clock };
 }
 
 /** Fully wired Fastify app. @param {Record<string, string>} [overrides] @param {object} [deps] Extra constructor deps, e.g. an AuditClient. */

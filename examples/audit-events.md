@@ -21,6 +21,9 @@ One event per completed write request, `outcome: "success"` for 2xx, `outcome: "
 | `atc-ratelimit.override.set` | `PUT /v1/policies/:name/overrides/:subject` |
 | `atc-ratelimit.override.delete` | `DELETE /v1/policies/:name/overrides/:subject` |
 | `atc-ratelimit.subject.reset` | `DELETE /v1/policies/:name/subjects/:subject/usage` |
+| `atc-ratelimit.subject.reset_bulk` | `POST /v1/policies/:name/subjects/reset` (meta: `all`, `subjects` count, `removed`) |
+| `atc-ratelimit.block.create` | `POST /v1/policies/:name/blocks` (target: the subject; meta: `policy`, `reason`, `expiresAt`) |
+| `atc-ratelimit.block.delete` | `DELETE /v1/policies/:name/blocks/:subject` |
 
 ## Event shape
 

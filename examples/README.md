@@ -9,6 +9,10 @@ Scenario-driven walkthroughs of every feature. Requests to `/v1/*` need `Authori
 | [Batch checks](batch.md) | Several policies for one request, all-or-nothing |
 | [Release](release.md) | Giving units back when the work failed after the check |
 | [Overrides and blocks](overrides.md) | Per-subject limits, temporary blocks, expiry |
+| [Algorithms](algorithms.md) | Sliding windows, token bucket and leaky bucket: when to pick which, capacity and rates |
+| [Dry-run policies](dry-run.md) | Trying a new limit on live traffic: `wouldDeny`, the metric, switching to enforcement |
+| [Subject blocks](blocks.md) | Blocking a subject outright, with a reason and an expiry; listing and lifting blocks |
+| [Bulk reset](bulk-reset.md) | Forgetting the counters of up to 500 subjects, or of every subject (admin) |
 | [Usage and statistics](usage-and-stats.md) | Looking up a subject, top consumers, hourly allowed/denied, resetting a subject |
 | [Middleware integration](middleware.md) | A Fastify hook that checks, sets `RateLimit-*` headers, answers 429 and fails open |
 | [API keys and roles](keys-and-roles.md) | check, read, write, readwrite; scoping a key to policies; error codes |

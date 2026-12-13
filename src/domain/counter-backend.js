@@ -10,7 +10,10 @@
  * @property {string} policy
  * @property {string} subject
  * @property {number} cost
- * @property {Limit[]} limits
+ * @property {Limit[]} limits       Sliding windows; empty when `bucket` is set.
+ * @property {import('../types.js').BucketSpec|null} [bucket]  Token or leaky bucket instead of windows.
+ * @property {boolean} [soft]       Dry-run: never denies the batch, and is consumed only when it
+ *   would have been allowed on its own (so its counters track what enforcement would do).
  */
 
 /**
@@ -55,7 +58,8 @@ export class CounterBackend {
    *   layer owns the clock — see `rate-limit-service.js`'s "Clock model").
    * @param {{ peek?: boolean }} [opts]
    * @returns {{ allowed: boolean, states: LimitState[][] }} `states[i]` has one entry per
-   *   `checks[i].limits`, in the same order.
+   *   `checks[i].limits`, in the same order, or the one bucket state (`window: 0`) for a bucket
+   *   check. `allowed` ignores `soft` checks.
    */
   checkAndConsume(checks, now, opts) {
     throw new Error('CounterBackend.checkAndConsume: not implemented');
@@ -82,22 +86,39 @@ export class CounterBackend {
    * as one atomic operation; a concurrent `checkAndConsume` must not observe a state where only
    * some of this release's limits have been applied.
    *
+   * A bucket (`bucket` set, `limits` empty) has no windows: the units go back into the bucket at
+   * `now`, clamped to its capacity, whatever `consumedAt` says.
    * @param {string} policy
    * @param {string} subject
    * @param {Limit[]} limits
    * @param {number} consumedAt ms since epoch; the instant the original consume happened at.
    * @param {number} cost
    * @param {number} now ms since epoch; the instant to evaluate the returned state at.
+   * @param {import('../types.js').BucketSpec|null} [bucket]
    * @returns {LimitState[]} One entry per `limits`, in the same order, `cost: 0` (a release never
    *   itself consumes).
    */
-  release(policy, subject, limits, consumedAt, cost, now) {
+  release(policy, subject, limits, consumedAt, cost, now, bucket) {
     throw new Error('CounterBackend.release: not implemented');
   }
 
-  /** Forget every counter of one subject across every policy window. Returns rows removed. @param {string} policy @param {string} subject @returns {number} */
+  /** Forget every counter (windows and bucket) of one subject. Returns rows removed. @param {string} policy @param {string} subject @returns {number} */
   reset(policy, subject) {
     throw new Error('CounterBackend.reset: not implemented');
+  }
+
+  /** Forget every counter of every subject of a policy (it stays). Returns rows removed. @param {string} policy @returns {number} */
+  resetAll(policy) {
+    throw new Error('CounterBackend.resetAll: not implemented');
+  }
+
+  /**
+   * Subjects of a bucket policy furthest from the bucket's resting state right now.
+   * @param {string} policy @param {import('../types.js').BucketSpec} spec @param {number} now @param {number} limit
+   * @returns {{ subject: string, used: number }[]}
+   */
+  topBuckets(policy, spec, now, limit) {
+    throw new Error('CounterBackend.topBuckets: not implemented');
   }
 
   /**

@@ -88,7 +88,7 @@ test('Service: usage, reset, top, stats, cleanup and policy removal', () => {
   assert.deepEqual(service.totals24h().get('api'), { allowed: 7, denied: 1 });
   service.setOverride('api', 'tmp', { limits: [{ window: 60, limit: 1 }], expiresAt: new Date(clock.t + 1000).toISOString() }, 'admin');
   clock.t += 2 * 86_400_000;
-  assert.deepEqual(service.cleanup(), { counters: 6, overrides: 1, decisions: 0 });
+  assert.deepEqual(service.cleanup(), { counters: 6, overrides: 1, blocks: 0, decisions: 0 });
   clock.t += 29 * 86_400_000;
   assert.equal(service.cleanup().decisions, 2);
   service.updatePolicy('api', { limits: [{ window: 10, limit: 1 }] });
@@ -182,7 +182,8 @@ test('Service: deleting a policy forgets its in-memory counters so the next flus
   const counters = new CounterStore(db);
   const errors = /** @type {unknown[]} */ ([]);
   const backend = new MemoryCounterBackend(counters, { flushMs: 60_000, now: () => Date.parse('2026-09-17T10:00:00Z'), onError: (e) => errors.push(e) });
-  const service = new RateLimitService({ backend, policies: new PolicyStore(db), overrides: new OverrideStore(db), options: testConfig(), now: () => Date.parse('2026-09-17T10:00:00Z') });
+  const { BlockStore } = await import('../src/store/block-store.js');
+  const service = new RateLimitService({ backend, policies: new PolicyStore(db), overrides: new OverrideStore(db), blocks: new BlockStore(db), options: testConfig(), now: () => Date.parse('2026-09-17T10:00:00Z') });
   service.createPolicy({ name: 'gone', limits: API }, 'admin');
   service.createPolicy({ name: 'kept', limits: API }, 'admin');
   service.check({ policy: 'gone', subject: 'u1' });

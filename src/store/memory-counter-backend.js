@@ -1,4 +1,5 @@
 import { CounterBackend } from '../domain/counter-backend.js';
+import { Bucket } from '../domain/bucket.js';
 import { SlidingWindow } from '../domain/sliding-window.js';
 import { CounterStore } from './counter-store.js';
 
@@ -37,11 +38,16 @@ export class MemoryCounterBackend extends CounterBackend {
     this.dirty = new Set();
     /** @type {Map<string, { policy: string, hourStart: number, allowed: number, denied: number }>} */
     this.decisions = new Map();
+    /** Token and leaky bucket states by `policy\0subject`. @type {Map<string, { policy: string, subject: string, level: number, updatedAt: number, idleAt: number }>} */
+    this.buckets = new Map();
+    /** @type {Set<string>} */
+    this.dirtyBuckets = new Set();
     /** @type {NodeJS.Timeout|null} */
     this.timer = null;
     this.flushes = 0;
     this.flushErrors = 0;
     for (const r of counters.live(now())) this.map.set(MemoryCounterBackend.#key(r.policy, r.subject, r.window, r.windowStart), r);
+    for (const b of counters.liveBuckets(now())) this.buckets.set(`${b.policy}\u0000${b.subject}`, b);
   }
 
   /** @param {string} policy @param {string} subject @param {number} window @param {number} start */
@@ -64,13 +70,16 @@ export class MemoryCounterBackend extends CounterBackend {
 
   /** Write dirty counters and pending decision deltas to SQLite; on failure they are kept for the next try. */
   flush() {
-    if (!this.dirty.size && !this.decisions.size) return;
+    if (!this.dirty.size && !this.decisions.size && !this.dirtyBuckets.size) return;
     const keys = [...this.dirty];
     const rows = keys.map((k) => this.map.get(k)).filter((r) => r !== undefined);
+    const bucketKeys = [...this.dirtyBuckets];
+    const buckets = bucketKeys.map((k) => this.buckets.get(k)).filter((b) => b !== undefined);
     const decisions = [...this.decisions.values()];
     try {
-      this.counters.flush(/** @type {any} */ (rows), decisions);
+      this.counters.flush(/** @type {any} */ (rows), decisions, /** @type {any} */ (buckets));
       for (const k of keys) this.dirty.delete(k);
+      for (const k of bucketKeys) this.dirtyBuckets.delete(k);
       this.decisions.clear();
       this.flushes++;
     } catch (err) {
@@ -96,12 +105,25 @@ export class MemoryCounterBackend extends CounterBackend {
     for (const [k, d] of this.decisions) {
       try { this.counters.flush([], [d]); this.decisions.delete(k); } catch (e) { if (constraint(e)) this.decisions.delete(k); }
     }
+    for (const k of [...this.dirtyBuckets]) {
+      const b = this.buckets.get(k);
+      if (!b) { this.dirtyBuckets.delete(k); continue; }
+      try { this.counters.flush([], [], [b]); this.dirtyBuckets.delete(k); } catch (e) { if (constraint(e)) { this.buckets.delete(k); this.dirtyBuckets.delete(k); } }
+    }
   }
 
   /** @param {string} policy */
   forget(policy) {
     for (const [k, r] of this.map) if (r.policy === policy) { this.map.delete(k); this.dirty.delete(k); }
     for (const [k, d] of this.decisions) if (d.policy === policy) this.decisions.delete(k);
+    for (const [k, b] of this.buckets) if (b.policy === policy) { this.buckets.delete(k); this.dirtyBuckets.delete(k); }
+  }
+
+  /** @param {string} policy @param {string} subject @param {{ level: number, updatedAt: number, idleAt?: number }} b */
+  #setBucket(policy, subject, b) {
+    const k = `${policy}\u0000${subject}`;
+    this.buckets.set(k, { policy, subject, level: b.level, updatedAt: b.updatedAt, idleAt: b.idleAt ?? b.updatedAt });
+    this.dirtyBuckets.add(k);
   }
 
   /** @param {string} policy @param {string} subject @param {number} window @param {number} start */
@@ -127,17 +149,30 @@ export class MemoryCounterBackend extends CounterBackend {
 
   /** @param {ResolvedCheck[]} checks @param {number} now @param {{ peek?: boolean }} [opts] */
   checkAndConsume(checks, now, { peek = false } = {}) {
-    const states = checks.map((c) => c.limits.map((l) => {
+    const buckets = checks.map((c) => (c.bucket ? this.buckets.get(`${c.policy}\u0000${c.subject}`) ?? null : null));
+    const states = checks.map((c, i) => (c.bucket ? [Bucket.state(c.bucket, buckets[i], now, c.cost)] : c.limits.map((l) => {
       const { prev, cur } = this.#pair(c.policy, c.subject, l, now);
       return SlidingWindow.state(l, prev, cur, now, c.cost);
-    }));
-    const allowed = states.every((row) => row.every((s) => s.allowed));
-    if (allowed && !peek) for (const c of checks) for (const l of c.limits) this.#add(c.policy, c.subject, l.window, SlidingWindow.start(l, now), c.cost);
+    })));
+    const own = states.map((row) => row.every((s) => s.allowed));
+    const allowed = checks.every((c, i) => c.soft || own[i]);
+    if (allowed && !peek) {
+      checks.forEach((c, i) => {
+        if (c.soft && !own[i]) return;
+        if (c.bucket) this.#setBucket(c.policy, c.subject, Bucket.apply(c.bucket, buckets[i], now, c.cost));
+        else for (const l of c.limits) this.#add(c.policy, c.subject, l.window, SlidingWindow.start(l, now), c.cost);
+      });
+    }
     return { allowed, states };
   }
 
-  /** @param {string} policy @param {string} subject @param {Limit[]} limits @param {number} consumedAt @param {number} cost @param {number} now */
-  release(policy, subject, limits, consumedAt, cost, now) {
+  /** @param {string} policy @param {string} subject @param {Limit[]} limits @param {number} consumedAt @param {number} cost @param {number} now @param {import('../types.js').BucketSpec|null} [bucket] */
+  release(policy, subject, limits, consumedAt, cost, now, bucket = null) {
+    if (bucket) {
+      const next = Bucket.apply(bucket, this.buckets.get(`${policy}\u0000${subject}`) ?? null, now, -cost);
+      this.#setBucket(policy, subject, next);
+      return [Bucket.state(bucket, next, now, 0)];
+    }
     for (const l of limits) this.#add(policy, subject, l.window, SlidingWindow.start(l, consumedAt), -cost);
     return limits.map((l) => {
       const { prev, cur } = this.#pair(policy, subject, l, now);
@@ -149,8 +184,32 @@ export class MemoryCounterBackend extends CounterBackend {
   reset(policy, subject) {
     let n = 0;
     for (const [k, r] of this.map) if (r.policy === policy && r.subject === subject) { this.map.delete(k); this.dirty.delete(k); n++; }
+    const bk = `${policy}\u0000${subject}`;
+    if (this.buckets.delete(bk)) n++;
+    this.dirtyBuckets.delete(bk);
     this.counters.reset(policy, subject);
     return n;
+  }
+
+  /** @param {string} policy */
+  resetAll(policy) {
+    let n = 0;
+    for (const [k, r] of this.map) if (r.policy === policy) { this.map.delete(k); this.dirty.delete(k); n++; }
+    for (const [k, b] of this.buckets) if (b.policy === policy) { this.buckets.delete(k); this.dirtyBuckets.delete(k); n++; }
+    this.counters.resetAll(policy);
+    return n;
+  }
+
+  /** @param {string} policy @param {import('../types.js').BucketSpec} spec @param {number} now @param {number} limit */
+  topBuckets(policy, spec, now, limit) {
+    const rows = [];
+    for (const b of this.buckets.values()) {
+      if (b.policy !== policy || b.idleAt <= now) continue;
+      const level = Bucket.level(spec, b, now);
+      const used = spec.kind === 'token' ? spec.capacity - level : level;
+      if (used > 0) rows.push({ subject: b.subject, used: Math.round(used * 100) / 100 });
+    }
+    return rows.sort((a, b) => b.used - a.used || (a.subject < b.subject ? -1 : 1)).slice(0, limit);
   }
 
   /** @param {string} policy @param {number} window @param {number} curStart @param {number} weight @param {number} limit */
@@ -170,6 +229,7 @@ export class MemoryCounterBackend extends CounterBackend {
   activeSubjects(policy, now) {
     const s = new Set();
     for (const r of this.map.values()) if (r.policy === policy && r.windowStart + r.window * 1000 > now) s.add(r.subject);
+    for (const b of this.buckets.values()) if (b.policy === policy && b.idleAt > now) s.add(b.subject);
     return s.size;
   }
 
@@ -177,6 +237,7 @@ export class MemoryCounterBackend extends CounterBackend {
   cleanup(now) {
     let n = 0;
     for (const [k, r] of this.map) if (r.windowStart + r.window * 2000 <= now) { this.map.delete(k); this.dirty.delete(k); n++; }
+    for (const [k, b] of this.buckets) if (b.idleAt <= now) { this.buckets.delete(k); this.dirtyBuckets.delete(k); n++; }
     this.counters.cleanup(now);
     return n;
   }
@@ -209,6 +270,6 @@ export class MemoryCounterBackend extends CounterBackend {
   }
 
   total() {
-    return this.map.size;
+    return this.map.size + this.buckets.size;
   }
 }

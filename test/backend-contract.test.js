@@ -39,7 +39,7 @@ const make = (db) => (KIND === 'memory' ? new MemoryCounterBackend(new CounterSt
 function makeBackend(policyNames = ['api']) {
   const db = new Database(':memory:');
   const policies = new PolicyStore(db);
-  for (const name of policyNames) policies.insert({ name, description: '', limits: '[]', created_by: 'test', created_at: 0, updated_at: 0 });
+  for (const name of policyNames) policies.insert({ name, description: '', limits: '[]', algorithm: 'sliding', capacity: null, refill_per_sec: null, drain_per_sec: null, dry_run: 0, created_by: 'test', created_at: 0, updated_at: 0 });
   return { backend: make(db), close: () => {} };
 }
 
@@ -166,7 +166,7 @@ test(`[${KIND}] Backend contract: counters survive a restart (reopen against the
   const path = join(dir, 'counters.db');
   try {
     const db1 = new Database(path);
-    new PolicyStore(db1).insert({ name: 'api', description: '', limits: '[]', created_by: 'test', created_at: 0, updated_at: 0 });
+    new PolicyStore(db1).insert({ name: 'api', description: '', limits: '[]', algorithm: 'sliding', capacity: null, refill_per_sec: null, drain_per_sec: null, dry_run: 0, created_by: 'test', created_at: 0, updated_at: 0 });
     const backend1 = make(db1);
     backend1.checkAndConsume([{ policy: 'api', subject: 'u1', cost: 2, limits: [{ window: 60, limit: 5 }] }], T);
     backend1.stop?.(); // the memory backend writes its counters on a clean shutdown

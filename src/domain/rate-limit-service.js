@@ -1,5 +1,6 @@
 import { RateLimitError } from './errors.js';
 import { Limits } from './limits.js';
+import { PolicySpec } from './policy-spec.js';
 import { SlidingWindow } from './sliding-window.js';
 
 /** @typedef {import('../types.js').CheckInput} CheckInput */
@@ -45,29 +46,39 @@ export class RateLimitService {
    * @param {CounterBackend} deps.backend
    * @param {import('../store/policy-store.js').PolicyStore} deps.policies
    * @param {import('../store/override-store.js').OverrideStore} deps.overrides
+   * @param {import('../store/block-store.js').BlockStore} deps.blocks
    * @param {{ maxLimits: number, maxWindowSec: number, maxCost: number, maxBatch: number, statsRetentionDays: number }} deps.options
    * @param {() => number} [deps.now]
    */
-  constructor({ backend, policies, overrides, options, now = Date.now }) {
+  constructor({ backend, policies, overrides, blocks, options, now = Date.now }) {
     this.backend = backend;
     this.policies = policies;
     this.overrides = overrides;
+    this.blocks = blocks;
     this.options = options;
     this.now = now;
     /** Decisions since process start, per policy. @type {Map<string, { allowed: number, denied: number }>} */
     this.tally = new Map();
+    /** Checks a dry-run policy would have denied, since process start. @type {Map<string, number>} */
+    this.dryRunDenials = new Map();
+    /** Checks refused because the subject is blocked, since process start. @type {Map<string, number>} */
+    this.blockedChecks = new Map();
   }
+
+  /** Most subjects one bulk reset may name. */
+  static MAX_RESET_SUBJECTS = 500;
 
   // ---- policies
 
   /**
-   * @param {{ name: string, description?: string, limits: unknown }} input
+   * @param {{ name: string, description?: string, limits?: unknown, algorithm?: string, capacity?: unknown, refillPerSec?: unknown, drainPerSec?: unknown, dryRun?: boolean }} input
    * @param {string} by
    */
   createPolicy(input, by) {
     if (this.policies.get(input.name)) throw new RateLimitError('POLICY_EXISTS', `policy "${input.name}" already exists`);
     const t = this.now();
-    return this.policies.insert({ name: input.name, description: input.description ?? '', limits: JSON.stringify(Limits.normalize(input.limits, this.options)), created_by: by, created_at: t, updated_at: t });
+    const spec = PolicySpec.normalize(input, this.options);
+    return this.policies.insert({ name: input.name, description: input.description ?? '', ...spec, limits: JSON.stringify(spec.limits), dry_run: input.dryRun ? 1 : 0, created_by: by, created_at: t, updated_at: t });
   }
 
   /**
@@ -91,17 +102,41 @@ export class RateLimitService {
   }
 
   /**
+   * Change a policy. Fields of the same algorithm merge with the current ones; switching the
+   * algorithm needs the complete new definition and forgets the policy's counters and overrides,
+   * which describe the old algorithm.
    * @param {string} name
-   * @param {{ description?: string, limits?: unknown }} patch
+   * @param {{ description?: string, limits?: unknown, algorithm?: string, capacity?: unknown, refillPerSec?: unknown, drainPerSec?: unknown, dryRun?: boolean }} patch
    */
   updatePolicy(name, patch) {
     const row = this.policies.require(name);
-    return this.policies.update({
+    const touchesSpec = ['algorithm', 'limits', 'capacity', 'refillPerSec', 'drainPerSec'].some((k) => /** @type {Record<string, unknown>} */ (patch)[k] !== undefined);
+    let spec = { algorithm: row.algorithm, limits: Limits.parse(row.limits), capacity: row.capacity, refill_per_sec: row.refill_per_sec, drain_per_sec: row.drain_per_sec };
+    const switching = patch.algorithm !== undefined && patch.algorithm !== row.algorithm;
+    if (touchesSpec) {
+      /** @type {{ algorithm?: string, limits?: unknown, capacity?: unknown, refillPerSec?: unknown, drainPerSec?: unknown }} */
+      const merged = switching ? { algorithm: patch.algorithm, limits: patch.limits, capacity: patch.capacity, refillPerSec: patch.refillPerSec, drainPerSec: patch.drainPerSec } : {
+        algorithm: row.algorithm,
+        limits: row.algorithm === 'sliding' ? (patch.limits ?? spec.limits) : patch.limits,
+        capacity: row.algorithm === 'sliding' ? patch.capacity : (patch.capacity ?? row.capacity),
+        refillPerSec: row.algorithm === 'token_bucket' ? (patch.refillPerSec ?? row.refill_per_sec) : patch.refillPerSec,
+        drainPerSec: row.algorithm === 'leaky_bucket' ? (patch.drainPerSec ?? row.drain_per_sec) : patch.drainPerSec,
+      };
+      spec = PolicySpec.normalize(merged, this.options);
+    }
+    const updated = this.policies.update({
       ...row,
+      ...spec,
       description: patch.description ?? row.description,
-      limits: patch.limits === undefined ? row.limits : JSON.stringify(Limits.normalize(patch.limits, this.options)),
+      limits: JSON.stringify(spec.limits),
+      dry_run: patch.dryRun === undefined ? row.dry_run : (patch.dryRun ? 1 : 0),
       updated_at: this.now(),
     });
+    if (switching) {
+      this.backend.resetAll(name);
+      this.overrides.deleteForPolicy(name);
+    }
+    return updated;
   }
 
   /** Delete a policy with its overrides, counters and statistics. @param {string} name */
@@ -117,11 +152,11 @@ export class RateLimitService {
   /**
    * @param {string} policy
    * @param {string} subject
-   * @param {{ limits: unknown, note?: string, expiresAt?: string|null }} input
+   * @param {{ limits?: unknown, capacity?: unknown, refillPerSec?: unknown, drainPerSec?: unknown, note?: string, expiresAt?: string|null }} input
    * @param {string} by
    */
   setOverride(policy, subject, input, by) {
-    this.policies.require(policy);
+    const row = this.policies.require(policy);
     const t = this.now();
     let expires = null;
     if (input.expiresAt) {
@@ -129,7 +164,36 @@ export class RateLimitService {
       if (Number.isNaN(expires)) throw new RateLimitError('INVALID_LIMITS', 'expiresAt must be an ISO 8601 date');
       if (expires <= t) throw new RateLimitError('INVALID_LIMITS', 'expiresAt must be in the future');
     }
-    return this.overrides.upsert({ policy, subject, limits: JSON.stringify(Limits.normalize(input.limits, this.options)), note: input.note ?? '', expires_at: expires, created_by: by, created_at: t, updated_at: t });
+    return this.overrides.upsert({ policy, subject, limits: PolicySpec.overrideJson(row, input, this.options), note: input.note ?? '', expires_at: expires, created_by: by, created_at: t, updated_at: t });
+  }
+
+  // ---- blocks
+
+  /**
+   * Block a subject: its checks are refused (`reason: 'blocked'`) without counting until the block
+   * is removed or expires. Setting it again replaces reason and expiry.
+   * @param {string} policy
+   * @param {{ subject: string, reason?: string, expiresAt?: string|null }} input
+   * @param {string} by
+   * @returns {{ block: import('../types.js').BlockRow, created: boolean }}
+   */
+  setBlock(policy, input, by) {
+    this.policies.require(policy);
+    const t = this.now();
+    let expires = null;
+    if (input.expiresAt) {
+      expires = Date.parse(input.expiresAt);
+      if (Number.isNaN(expires)) throw new RateLimitError('INVALID_BLOCK', 'expiresAt must be an ISO 8601 date');
+      if (expires <= t) throw new RateLimitError('INVALID_BLOCK', 'expiresAt must be in the future');
+    }
+    const created = !this.blocks.active(policy, input.subject, t);
+    return { block: this.blocks.upsert({ policy, subject: input.subject, reason: input.reason ?? '', expires_at: expires, created_by: by, created_at: t }), created };
+  }
+
+  /** @param {string} policy @param {string} subject */
+  removeBlock(policy, subject) {
+    this.policies.require(policy);
+    if (!this.blocks.delete(policy, subject)) throw new RateLimitError('BLOCK_NOT_FOUND', `"${subject}" is not blocked in policy "${policy}"`);
   }
 
   /** @param {string} policy @param {string} subject */
@@ -169,31 +233,55 @@ export class RateLimitService {
       if (!Number.isInteger(cost) || cost < 0 || cost > this.options.maxCost) throw new RateLimitError('COST_TOO_HIGH', `cost must be an integer between 0 and ${this.options.maxCost}`);
     }
     const now = this.now();
-    // Policy/override resolution and cost-vs-limit validation are pure domain logic: they need no
-    // counter read, so they run before the one call into the backend, not inside its atomic unit.
+    // Policy/override/block resolution and cost-vs-limit validation are pure domain logic: they need
+    // no counter read, so they run before the one call into the backend, not inside its atomic unit.
     const resolved = inputs.map((c) => {
       const row = this.policies.require(c.policy);
       const cost = c.cost ?? 1;
-      const { limits, source } = this.#effective(row, c.subject, now);
+      const { limits, bucket, source } = this.#effective(row, c.subject, now);
+      if (bucket && bucket.capacity > 0 && cost > bucket.capacity) throw new RateLimitError('COST_TOO_HIGH', `cost ${cost} can never fit the capacity ${bucket.capacity} of policy "${row.name}"`);
       for (const l of limits) if (l.limit > 0 && cost > l.limit) throw new RateLimitError('COST_TOO_HIGH', `cost ${cost} can never fit the ${Limits.label(l)} window of policy "${row.name}"`);
-      return { policy: row.name, subject: c.subject, cost, limits, source };
+      return { policy: row.name, subject: c.subject, cost, limits, bucket, source, algorithm: row.algorithm, soft: row.dry_run === 1, block: this.blocks.active(row.name, c.subject, now) ?? null };
     });
-    const { allowed, states } = this.backend.checkAndConsume(resolved.map(({ policy, subject, cost, limits }) => ({ policy, subject, cost, limits })), now, { peek });
-    const decisions = resolved.map((r, i) => this.#toDecision(r.policy, r.subject, r.cost, r.limits, r.source, states[i], now));
-    if (!peek) {
-      for (const r of resolved) {
-        this.backend.decide(r.policy, now, allowed);
-        this.#count(r.policy, allowed);
+    const backendChecks = resolved.map(({ policy, subject, cost, limits, bucket, soft }) => ({ policy, subject, cost, limits, bucket, soft }));
+
+    // A blocked subject is refused without counting, dry-run or not (a block is an explicit operator
+    // decision), and takes its whole batch with it, like any denial.
+    if (resolved.some((r) => r.block)) {
+      const { states } = this.backend.checkAndConsume(backendChecks, now, { peek: true });
+      const waits = resolved.filter((r) => r.block).map((r) => (r.block?.expires_at === null ? null : Math.max(1, Math.ceil((Number(r.block?.expires_at) - now) / 1000))));
+      const retryAfter = waits.includes(null) ? null : Math.max(...waits.map((w) => /** @type {number} */ (w)));
+      const results = resolved.map((r, i) => ({ ...this.#toDecision(r, states[i], now), allowed: false, wouldDeny: true, reason: /** @type {const} */ ('blocked'), blocked: r.block !== null || this.#toDecision(r, states[i], now).blocked, retryAfter }));
+      if (!peek) {
+        for (const r of resolved) {
+          this.backend.decide(r.policy, now, false);
+          this.#count(r.policy, false);
+          if (r.block) this.blockedChecks.set(r.policy, (this.blockedChecks.get(r.policy) ?? 0) + 1);
+        }
       }
+      return { allowed: false, results };
+    }
+
+    const { allowed, states } = this.backend.checkAndConsume(backendChecks, now, { peek });
+    const decisions = resolved.map((r, i) => this.#toDecision(r, states[i], now));
+    if (!peek) {
+      decisions.forEach((d, i) => {
+        this.backend.decide(resolved[i].policy, now, allowed);
+        this.#count(resolved[i].policy, allowed);
+        if (d.dryRun && d.wouldDeny) this.dryRunDenials.set(d.policy, (this.dryRunDenials.get(d.policy) ?? 0) + 1);
+      });
     }
     if (allowed || peek) return { allowed, results: decisions };
     // Denied as a whole: nothing was consumed, so each entry reports the state as it stands (not the
     // post-cost figures of a consumption that never happened) and the wait after which the whole
     // batch may be retried; `null` when a blocked subject means it never can.
-    const { states: current } = this.backend.checkAndConsume(resolved.map((r) => ({ policy: r.policy, subject: r.subject, cost: 0, limits: r.limits })), now, { peek: true });
+    const { states: current } = this.backend.checkAndConsume(resolved.map((r) => ({ policy: r.policy, subject: r.subject, cost: 0, limits: r.limits, bucket: r.bucket })), now, { peek: true });
     const waits = decisions.filter((d) => !d.allowed).map((d) => d.retryAfter);
     const retryAfter = waits.includes(null) ? null : Math.max(0, ...waits.map((w) => /** @type {number} */ (w)));
-    const results = resolved.map((r, i) => ({ ...this.#toDecision(r.policy, r.subject, r.cost, r.limits, r.source, current[i], now), allowed: false, retryAfter, limits: decisions[i].limits }));
+    const results = resolved.map((r, i) => {
+      const d = this.#toDecision(r, current[i], now);
+      return { ...d, allowed: false, retryAfter, limits: decisions[i].limits, wouldDeny: decisions[i].wouldDeny, reason: /** @type {'blocked'|'limited'} */ (d.blocked ? 'blocked' : 'limited') };
+    });
     return { allowed, results };
   }
 
@@ -218,13 +306,17 @@ export class RateLimitService {
       if (Number.isNaN(consumedAt)) throw new RateLimitError('INVALID_CONSUMED_AT', 'consumedAt must be an ISO 8601 date');
     }
     const row = this.policies.require(input.policy);
-    const { limits, source } = this.#effective(row, input.subject, now);
+    const { limits, bucket, source } = this.#effective(row, input.subject, now);
+    if (consumedAt > now + RateLimitService.CLOCK_SKEW_MS) throw new RateLimitError('INVALID_CONSUMED_AT', 'consumedAt must lie within the last two spans of the longest window and not in the future');
     // A release can only credit a window that can still matter: anything older than two spans of the
-    // longest window is gone from every sliding computation, and a future instant was never consumed.
-    const span = Math.max(...limits.map((l) => l.window)) * 1000;
-    if (consumedAt > now + RateLimitService.CLOCK_SKEW_MS || consumedAt < now - 2 * span) throw new RateLimitError('INVALID_CONSUMED_AT', 'consumedAt must lie within the last two spans of the longest window and not in the future');
-    const states = this.backend.release(row.name, input.subject, limits, consumedAt, cost, now);
-    return this.#toDecision(row.name, input.subject, 0, limits, source, states, now);
+    // longest window is gone from every sliding computation. A bucket has no windows: the units go
+    // back into it now, whatever consumedAt says.
+    if (!bucket) {
+      const span = Math.max(...limits.map((l) => l.window)) * 1000;
+      if (consumedAt < now - 2 * span) throw new RateLimitError('INVALID_CONSUMED_AT', 'consumedAt must lie within the last two spans of the longest window and not in the future');
+    }
+    const states = this.backend.release(row.name, input.subject, limits, consumedAt, cost, now, bucket);
+    return this.#toDecision({ policy: row.name, subject: input.subject, cost: 0, limits, bucket, source, algorithm: row.algorithm, soft: row.dry_run === 1 }, states, now);
   }
 
   /**
@@ -235,15 +327,33 @@ export class RateLimitService {
   usage(policy, subject) {
     const row = this.policies.require(policy);
     const now = this.now();
-    const { limits, source } = this.#effective(row, subject, now);
-    const { states } = this.backend.checkAndConsume([{ policy: row.name, subject, cost: 0, limits }], now, { peek: true });
-    return { decision: this.#toDecision(row.name, subject, 0, limits, source, states[0], now), override: this.overrides.get(policy, subject) ?? null };
+    const { limits, bucket, source } = this.#effective(row, subject, now);
+    const { states } = this.backend.checkAndConsume([{ policy: row.name, subject, cost: 0, limits, bucket }], now, { peek: true });
+    const block = this.blocks.active(policy, subject, now) ?? null;
+    const d = this.#toDecision({ policy: row.name, subject, cost: 0, limits, bucket, source, algorithm: row.algorithm, soft: row.dry_run === 1 }, states[0], now);
+    return { decision: block ? { ...d, allowed: false, blocked: true, reason: /** @type {const} */ ('blocked'), retryAfter: block.expires_at === null ? null : Math.max(1, Math.ceil((block.expires_at - now) / 1000)) } : d, override: this.overrides.get(policy, subject) ?? null, block };
   }
 
   /** Forget every counter of a subject. @param {string} policy @param {string} subject */
   resetUsage(policy, subject) {
     this.policies.require(policy);
     return this.backend.reset(policy, subject);
+  }
+
+  /**
+   * Forget the counters of several subjects, or of every subject (`all`), in the backend too.
+   * @param {string} policy
+   * @param {{ subjects?: string[], all?: boolean }} input
+   * @returns {{ removed: number, subjects: number|null }} `subjects` is null for `all`.
+   */
+  resetMany(policy, input) {
+    this.policies.require(policy);
+    if (input.all) return { removed: this.backend.resetAll(policy), subjects: null };
+    const subjects = [...new Set(input.subjects ?? [])];
+    if (subjects.length > RateLimitService.MAX_RESET_SUBJECTS) throw new RateLimitError('BATCH_TOO_LARGE', `at most ${RateLimitService.MAX_RESET_SUBJECTS} subjects per reset`);
+    let removed = 0;
+    for (const subject of subjects) removed += this.backend.reset(policy, subject);
+    return { removed, subjects: subjects.length };
   }
 
   /**
@@ -254,6 +364,11 @@ export class RateLimitService {
    */
   top(policy, window, limit) {
     const row = this.policies.require(policy);
+    const bucket = PolicySpec.bucketOf(row);
+    if (bucket) {
+      if (window !== undefined && window !== 0) throw new RateLimitError('UNKNOWN_WINDOW', `policy "${policy}" is a ${row.algorithm}; it has no windows`);
+      return { window: 0, limit: bucket.capacity, items: this.backend.topBuckets(policy, bucket, this.now(), limit) };
+    }
     const limits = Limits.parse(row.limits);
     const l = window === undefined ? limits[0] : limits.find((x) => x.window === window);
     if (!l) throw new RateLimitError('UNKNOWN_WINDOW', `policy "${policy}" has no ${window} s window`);
@@ -317,6 +432,7 @@ export class RateLimitService {
     return {
       counters: this.backend.cleanup(now),
       overrides: this.overrides.deleteExpired(now),
+      blocks: this.blocks.deleteExpired(now),
       decisions: this.backend.cleanupDecisions(now - this.options.statsRetentionDays * 86_400_000),
     };
   }
@@ -327,32 +443,38 @@ export class RateLimitService {
    * @param {PolicyRow} row
    * @param {string} subject
    * @param {number} now
-   * @returns {{ limits: Limit[], source: 'policy'|'override' }}
+   * @returns {{ limits: Limit[], bucket: import('../types.js').BucketSpec|null, source: 'policy'|'override' }}
    */
   #effective(row, subject, now) {
     const ov = this.overrides.active(row.name, subject, now);
-    return ov ? { limits: Limits.parse(ov.limits), source: 'override' } : { limits: Limits.parse(row.limits), source: 'policy' };
+    const fromOverride = ov ? PolicySpec.fromOverride(row, ov.limits) : null;
+    if (fromOverride) return { ...fromOverride, source: 'override' };
+    const bucket = PolicySpec.bucketOf(row);
+    return { limits: bucket ? [] : Limits.parse(row.limits), bucket, source: 'policy' };
   }
 
   /**
-   * Combine one check's backend-evaluated window states into its top-level `Decision` summary.
-   * Pure: no counter access, just picking the most restrictive window.
-   * @param {string} policy
-   * @param {string} subject
-   * @param {number} cost
-   * @param {Limit[]} limits
-   * @param {'policy'|'override'} source
+   * Combine one check's backend-evaluated states into its top-level `Decision` summary. Pure: no
+   * counter access, just picking the most restrictive window. A dry-run check is always allowed and
+   * reports what enforcement would have said in `wouldDeny`.
+   * @param {{ policy: string, subject: string, cost: number, limits: Limit[], bucket: import('../types.js').BucketSpec|null, source: 'policy'|'override', algorithm: PolicyRow['algorithm'], soft: boolean }} r
    * @param {LimitState[]} states
    * @param {number} now
    * @returns {Decision}
    */
-  #toDecision(policy, subject, cost, limits, source, states, now) {
-    const allowed = states.every((s) => s.allowed);
+  #toDecision(r, states, now) {
+    const own = states.every((s) => s.allowed);
     // Most restrictive window: least remaining when allowed; when denied, the blocked one or the longest wait.
-    const key = allowed
+    const key = own
       ? states.reduce((a, s) => (s.remaining < a.remaining ? s : a))
       : states.filter((s) => !s.allowed).reduce((a, s) => (a.retryAfter === null ? a : s.retryAfter === null || s.retryAfter > a.retryAfter ? s : a));
-    return { policy, subject, allowed, cost, source, blocked: limits.some((l) => l.limit === 0), limit: key.limit, remaining: key.remaining, resetAt: key.resetAt, retryAfter: allowed ? 0 : key.retryAfter, limits: states, consumedAt: now };
+    const blocked = r.bucket ? r.bucket.capacity === 0 : r.limits.some((l) => l.limit === 0);
+    const allowed = own || r.soft;
+    return {
+      policy: r.policy, subject: r.subject, allowed, cost: r.cost, source: r.source, algorithm: r.algorithm, dryRun: r.soft, wouldDeny: !own,
+      reason: allowed ? null : blocked ? 'blocked' : 'limited', blocked,
+      limit: key.limit, remaining: key.remaining, resetAt: key.resetAt, retryAfter: allowed ? 0 : key.retryAfter, limits: states, consumedAt: now,
+    };
   }
 
   /** @param {string} policy @param {boolean} allowed */

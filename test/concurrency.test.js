@@ -39,7 +39,7 @@ test('Concurrency: several real connections racing for one limit never over-cons
     const limits = [{ window: 60, limit: LIMIT }];
 
     const seed = new Database(path);
-    new PolicyStore(seed).insert({ name: 'api', description: '', limits: '[]', created_by: 'test', created_at: 0, updated_at: 0 });
+    new PolicyStore(seed).insert({ name: 'api', description: '', limits: '[]', algorithm: 'sliding', capacity: null, refill_per_sec: null, drain_per_sec: null, dry_run: 0, created_by: 'test', created_at: 0, updated_at: 0 });
     seed.close();
 
     const results = await Promise.all(Array.from({ length: WORKERS }, () => runWorker({ path, policy: 'api', subject: 'u1', limits, now: T, attempts: ATTEMPTS_EACH })));

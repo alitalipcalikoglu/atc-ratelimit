@@ -52,3 +52,22 @@ test('API: write routes record audit events with actor, target and request conte
   await app.inject({ url: '/v1/nope', headers: bearer(WRITE_KEY) });
   assert.equal(audit.buffer.length, 2, 'reads and 404s are not audit events');
 });
+
+test('API: block create/delete and bulk reset record audit events', async (t) => {
+  const audit = new AuditClient({ target: { url: 'http://audit.test', apiKey: 'a'.repeat(40) }, logger: silent, fetch: async () => new Response('{}', { status: 200 }) });
+  const { app } = await buildApp(undefined, { audit });
+  t.after(() => app.close());
+  await app.inject({ method: 'POST', url: '/v1/policies', headers: bearer(WRITE_KEY), payload: { name: 'api', limits: [{ window: 60, limit: 3 }] } });
+  await app.inject({ method: 'POST', url: '/v1/policies/api/blocks', headers: bearer(WRITE_KEY), payload: { subject: 'ip:9', reason: 'abuse' } });
+  await app.inject({ method: 'DELETE', url: '/v1/policies/api/blocks/ip:9', headers: bearer(WRITE_KEY) });
+  await app.inject({ method: 'POST', url: '/v1/policies/api/subjects/reset', headers: bearer(WRITE_KEY), payload: { subjects: ['a', 'b'] } });
+  const denied = await app.inject({ method: 'POST', url: '/v1/policies/api/subjects/reset', headers: bearer(WRITE_KEY), payload: { all: true } });
+  assert.equal(denied.statusCode, 403);
+  const events = audit.buffer.slice(1).map((e) => [e.action, e.outcome, e.target?.id, e.meta]);
+  assert.deepEqual(events, [
+    ['atc-ratelimit.block.create', 'success', 'ip:9', { policy: 'api', reason: 'abuse', expiresAt: null }],
+    ['atc-ratelimit.block.delete', 'success', 'ip:9', { policy: 'api' }],
+    ['atc-ratelimit.subject.reset_bulk', 'success', 'api', { all: false, subjects: 2, removed: 0 }],
+    ['atc-ratelimit.subject.reset_bulk', 'denied', 'api', undefined],
+  ]);
+});

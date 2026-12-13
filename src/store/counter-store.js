@@ -14,8 +14,20 @@ export class CounterStore {
       reset: db.prepare(`DELETE FROM counters WHERE policy = ? AND subject = ?`),
       top: db.prepare(`SELECT subject, SUM(CASE WHEN window_start = ? THEN count ELSE count * ? END) AS used FROM counters
         WHERE policy = ? AND window = ? AND window_start IN (?, ?) GROUP BY subject HAVING used > 0 ORDER BY used DESC, subject LIMIT ?`),
-      total: db.prepare(`SELECT COUNT(*) AS n FROM counters`),
-      subjects: db.prepare(`SELECT COUNT(DISTINCT subject) AS n FROM counters WHERE policy = ? AND window_start + window * 1000 > ?`),
+      total: db.prepare(`SELECT (SELECT COUNT(*) FROM counters) + (SELECT COUNT(*) FROM buckets) AS n`),
+      subjects: db.prepare(`SELECT COUNT(*) AS n FROM (SELECT subject FROM counters WHERE policy = ? AND window_start + window * 1000 > ?
+        UNION SELECT subject FROM buckets WHERE policy = ? AND idle_at > ?)`),
+      resetAll: db.prepare(`DELETE FROM counters WHERE policy = ?`),
+      bucketGet: db.prepare(`SELECT level, updated_at FROM buckets WHERE policy = ? AND subject = ?`),
+      bucketSet: db.prepare(`INSERT INTO buckets (policy, subject, level, updated_at, idle_at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (policy, subject) DO UPDATE SET level = excluded.level, updated_at = excluded.updated_at, idle_at = excluded.idle_at`),
+      bucketReset: db.prepare(`DELETE FROM buckets WHERE policy = ? AND subject = ?`),
+      bucketResetAll: db.prepare(`DELETE FROM buckets WHERE policy = ?`),
+      bucketCleanup: db.prepare(`DELETE FROM buckets WHERE idle_at <= ?`),
+      bucketLive: db.prepare(`SELECT policy, subject, level, updated_at, idle_at FROM buckets WHERE idle_at > ?`),
+      // Usage now: tokens missing from a full token bucket, or water left in a leaky one.
+      bucketTop: db.prepare(`SELECT subject, CASE WHEN ? = 'token' THEN ? - MIN(?, level + (? - updated_at) / 1000.0 * ?) ELSE MAX(0, level - (? - updated_at) / 1000.0 * ?) END AS used
+        FROM buckets WHERE policy = ? AND idle_at > ? AND used > 0 ORDER BY used DESC, subject LIMIT ?`),
       cleanup: db.prepare(`DELETE FROM counters WHERE window_start + window * 2000 <= ?`),
       decide: db.prepare(`INSERT INTO decisions (policy, hour_start, allowed, denied) VALUES (?, ?, ?, ?)
         ON CONFLICT (policy, hour_start) DO UPDATE SET allowed = allowed + excluded.allowed, denied = denied + excluded.denied`),
@@ -38,15 +50,45 @@ export class CounterStore {
   }
 
   /**
-   * Write absolute counter values and add decision deltas in one transaction (memory backend flush).
+   * Write absolute counter values, bucket states and decision deltas in one transaction (memory backend flush).
    * @param {{ policy: string, subject: string, window: number, windowStart: number, count: number }[]} counters
    * @param {{ policy: string, hourStart: number, allowed: number, denied: number }[]} decisions
+   * @param {{ policy: string, subject: string, level: number, updatedAt: number, idleAt: number }[]} [buckets]
    */
-  flush(counters, decisions) {
+  flush(counters, decisions, buckets = []) {
     this.db.transaction(() => {
       for (const c of counters) this.stmt.set.run(c.policy, c.subject, c.window, c.windowStart, c.count);
+      for (const b of buckets) this.stmt.bucketSet.run(b.policy, b.subject, b.level, b.updatedAt, b.idleAt);
       for (const d of decisions) this.stmt.decideMany.run(d.policy, d.hourStart, d.allowed, d.denied);
     });
+  }
+
+  /** Live bucket rows, for loading the memory backend at start. @param {number} now */
+  liveBuckets(now) {
+    return /** @type {{ policy: string, subject: string, level: number, updated_at: number, idle_at: number }[]} */ (this.stmt.bucketLive.all(now))
+      .map((r) => ({ policy: r.policy, subject: r.subject, level: Number(r.level), updatedAt: Number(r.updated_at), idleAt: Number(r.idle_at) }));
+  }
+
+  /** @param {string} policy @param {string} subject @returns {import('../types.js').BucketState|null} */
+  bucket(policy, subject) {
+    const r = /** @type {{ level: number, updated_at: number }|undefined} */ (this.stmt.bucketGet.get(policy, subject));
+    return r ? { level: Number(r.level), updatedAt: Number(r.updated_at) } : null;
+  }
+
+  /** @param {string} policy @param {string} subject @param {{ level: number, updatedAt: number, idleAt: number }} b */
+  setBucket(policy, subject, b) {
+    this.stmt.bucketSet.run(policy, subject, b.level, b.updatedAt, b.idleAt);
+  }
+
+  /** Every counter row and the bucket of every subject of a policy. @param {string} policy */
+  resetAll(policy) {
+    return Number(this.stmt.resetAll.run(policy).changes) + Number(this.stmt.bucketResetAll.run(policy).changes);
+  }
+
+  /** @param {string} policy @param {import('../types.js').BucketSpec} spec @param {number} now @param {number} limit */
+  topBuckets(policy, spec, now, limit) {
+    return /** @type {{ subject: string, used: number }[]} */ (this.stmt.bucketTop.all(spec.kind, spec.capacity, spec.capacity, now, spec.rate, now, spec.rate, policy, now, limit))
+      .map((r) => ({ subject: r.subject, used: Math.round(Number(r.used) * 100) / 100 }));
   }
 
   /**
@@ -78,7 +120,7 @@ export class CounterStore {
 
   /** @param {string} policy @param {string} subject */
   reset(policy, subject) {
-    return Number(this.stmt.reset.run(policy, subject).changes);
+    return Number(this.stmt.reset.run(policy, subject).changes) + Number(this.stmt.bucketReset.run(policy, subject).changes);
   }
 
   /**
@@ -95,12 +137,12 @@ export class CounterStore {
 
   /** Distinct subjects with a live window. @param {string} policy @param {number} now */
   activeSubjects(policy, now) {
-    return Number(/** @type {{ n: number }} */ (this.stmt.subjects.get(policy, now)).n);
+    return Number(/** @type {{ n: number }} */ (this.stmt.subjects.get(policy, now, policy, now)).n);
   }
 
   /** Remove counters older than two windows. @param {number} now */
   cleanup(now) {
-    return Number(this.stmt.cleanup.run(now).changes);
+    return Number(this.stmt.cleanup.run(now).changes) + Number(this.stmt.bucketCleanup.run(now).changes);
   }
 
   /** @param {string} policy @param {number} now @param {boolean} allowed */

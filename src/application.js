@@ -7,6 +7,7 @@ import { RateLimitService } from './domain/rate-limit-service.js';
 import { RateLimitApi } from './http/rate-limit-api.js';
 import { CounterStore } from './store/counter-store.js';
 import { OverrideStore } from './store/override-store.js';
+import { BlockStore } from './store/block-store.js';
 import { PolicyStore } from './store/policy-store.js';
 import { MemoryCounterBackend } from './store/memory-counter-backend.js';
 import { SqliteCounterBackend } from './store/sqlite-counter-backend.js';
@@ -22,11 +23,12 @@ export class Application {
     this.db = new Database(config.dbPath, { backupDir: config.dbBackupDir });
     this.policies = new PolicyStore(this.db);
     this.overrides = new OverrideStore(this.db);
+    this.blocks = new BlockStore(this.db);
     const counters = new CounterStore(this.db);
     this.backend = config.counterBackend === 'memory'
       ? new MemoryCounterBackend(counters, { flushMs: config.counterFlushMs })
       : new SqliteCounterBackend(this.db, counters);
-    this.service = new RateLimitService({ backend: this.backend, policies: this.policies, overrides: this.overrides, options: config });
+    this.service = new RateLimitService({ backend: this.backend, policies: this.policies, overrides: this.overrides, blocks: this.blocks, options: config });
     /** @type {import('fastify').FastifyInstance|null} */
     this.app = null;
     /** @type {CleanupWorker|null} */
@@ -51,7 +53,7 @@ export class Application {
   async start() {
     const { config } = this;
     const seeded = this.service.seedPolicies(config.policySeeds);
-    const api = new RateLimitApi({ config, audit: this.audit, service: this.service, policies: this.policies, overrides: this.overrides, db: this.db, version: this.version });
+    const api = new RateLimitApi({ config, audit: this.audit, service: this.service, policies: this.policies, overrides: this.overrides, blocks: this.blocks, db: this.db, version: this.version });
     const app = await api.build();
     this.app = app;
     if (seeded.length) app.log.info({ policies: seeded }, 'policies created from POLICY_SEEDS');

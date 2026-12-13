@@ -781,6 +781,169 @@ paths:
           $ref: '#/components/responses/PolicyNotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+  /v1/policies/{name}/blocks:
+    post:
+      operationId: atc-ratelimit.blocks.set
+      summary: Block a subject
+      description: >-
+        Requires a `write` (or `readwrite`, `admin`) API key, scoped to this policy. The subject's
+        checks answer `allowed: false, reason: blocked, blocked: true` without counting until the
+        block is deleted or `expiresAt` passes (`retryAfter` is the seconds to expiry, null without
+        one). Enforced in dry-run too, and a blocked check denies its whole batch. `201` for a new
+        block, `200` when it replaces one in force. Audit `atc-ratelimit.block.create`.
+      x-required-role: write
+      x-policy-scoped: true
+      parameters:
+        - $ref: '#/components/parameters/PolicyName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BlockRequest'
+      responses:
+        '201':
+          description: Block created.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlockResponse'
+        '200':
+          description: Block in force replaced (reason and expiry).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlockResponse'
+        '400':
+          description: Validation failed, or `expiresAt` is not a future ISO 8601 date (`INVALID_BLOCK`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/PolicyNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    get:
+      operationId: atc-ratelimit.blocks.list
+      summary: List a policy's subject blocks
+      description: >-
+        Requires a `read` (or `readwrite`, `admin`) API key, scoped to this policy. Ordered by
+        subject, expired ones included until the cleanup worker removes them (`expired: true`).
+      x-required-role: read
+      x-policy-scoped: true
+      parameters:
+        - $ref: '#/components/parameters/PolicyName'
+        - name: limit
+          in: query
+          required: false
+          description: Page size, 1-1000. Default 50.
+          schema:
+            type: string
+            pattern: '^([1-9]|[1-9][0-9]|[1-9][0-9][0-9]|1000)$'
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque `nextCursor` from the previous page; anything else is `400 INVALID_CURSOR`.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 512
+      responses:
+        '200':
+          description: Blocks for this policy.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BlocksListResponse'
+        '400':
+          description: Validation failed or `INVALID_CURSOR`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/PolicyNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/policies/{name}/blocks/{subject}:
+    delete:
+      operationId: atc-ratelimit.blocks.delete
+      summary: Lift a subject block
+      description: Requires a `write` (or `readwrite`, `admin`) API key, scoped to this policy. `404 BLOCK_NOT_FOUND` when the subject has no block row. Audit `atc-ratelimit.block.delete`.
+      x-required-role: write
+      x-policy-scoped: true
+      parameters:
+        - $ref: '#/components/parameters/PolicyName'
+        - $ref: '#/components/parameters/Subject'
+      responses:
+        '204':
+          description: Block removed.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: The policy does not exist (`POLICY_NOT_FOUND`), or the subject is not blocked (`BLOCK_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/policies/{name}/subjects/reset:
+    post:
+      operationId: atc-ratelimit.subjects.resetMany
+      summary: Forget the counters of several subjects, or of every subject
+      description: >-
+        `{ subjects: [...] }` (at most 500; `write`, `readwrite` or `admin` key) or `{ all: true }`
+        (`admin` key only, `403 FORBIDDEN` otherwise). Counters are removed from the counter backend
+        and from SQLite, windows and buckets alike. More than 500 subjects is `413 BATCH_TOO_LARGE`,
+        checked before body validation. Irreversible. Audit `atc-ratelimit.subject.reset_bulk`.
+      x-required-role: write
+      x-policy-scoped: true
+      parameters:
+        - $ref: '#/components/parameters/PolicyName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetSubjectsRequest'
+      responses:
+        '200':
+          description: Counters removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResetSubjectsResponse'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/PolicyNotFound'
+        '413':
+          description: More than 500 subjects (`BATCH_TOO_LARGE`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /v1/stats:
     get:
       operationId: atc-ratelimit.stats.get
@@ -915,10 +1078,11 @@ components:
               type: string
               description: >-
                 Stable machine-readable error code: `VALIDATION_FAILED`, `INVALID_LIMITS`, `COST_TOO_HIGH`,
-                `DUPLICATE_CHECK`, `INVALID_CONSUMED_AT`, `UNKNOWN_WINDOW` (400); `UNAUTHORIZED` (401); `FORBIDDEN`
-                (403); `POLICY_NOT_FOUND`, `OVERRIDE_NOT_FOUND`, `NOT_FOUND` (unknown route, 404); `POLICY_EXISTS`,
-                `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `BATCH_TOO_LARGE` (413, more checks than
-                `MAX_BATCH`); `RATE_LIMITED` (429, the API key's own request limit, not a policy decision).
+                `DUPLICATE_CHECK`, `INVALID_CONSUMED_AT`, `UNKNOWN_WINDOW`, `INVALID_BLOCK`, `INVALID_CURSOR` (400);
+                `UNAUTHORIZED` (401); `FORBIDDEN` (403); `POLICY_NOT_FOUND`, `OVERRIDE_NOT_FOUND`, `BLOCK_NOT_FOUND`,
+                `NOT_FOUND` (unknown route, 404); `POLICY_EXISTS`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS`
+                (409); `BATCH_TOO_LARGE` (413, more checks than `MAX_BATCH`, or more than 500 subjects in a bulk
+                reset); `RATE_LIMITED` (429, the API key's own request limit, not a policy decision).
             message:
               type: string
             details:
@@ -1005,7 +1169,7 @@ components:
       properties:
         window:
           type: integer
-          description: Window size in seconds.
+          description: Window size in seconds; 0 for the state of a token or leaky bucket.
         limit:
           type: integer
         used:
@@ -1025,7 +1189,7 @@ components:
           description: Seconds until the requested cost would fit. Null when this window is hard-blocked (limit 0).
     Decision:
       type: object
-      required: [policy, subject, allowed, cost, source, blocked, limit, remaining, resetAt, retryAfter, limits, consumedAt]
+      required: [policy, subject, allowed, cost, source, algorithm, dryRun, wouldDeny, reason, blocked, limit, remaining, resetAt, retryAfter, limits, consumedAt]
       description: >-
         The result of a check, batch-check entry, or release. `limit`/`remaining`/`resetAt`/`retryAfter`
         summarize the single most restrictive window in `limits` (least `remaining` when allowed;
@@ -1046,9 +1210,24 @@ components:
           type: string
           enum: [policy, override]
           description: Whether the effective limits came from the policy itself or an active subject override.
+        algorithm:
+          type: string
+          enum: [sliding, token_bucket, leaky_bucket]
+        dryRun:
+          type: boolean
+          description: The policy is in dry-run; `allowed` is then always true for this check (a block still refuses).
+        wouldDeny:
+          type: boolean
+          description: Whether enforcement would have denied this check on its own; reported for dry-run policies too.
+        reason:
+          type: [string, "null"]
+          enum: [blocked, limited, null]
+          description: >-
+            Why `allowed` is false: `blocked` (a subject block, a limit-0 window or a capacity-0
+            bucket, or a batch that contains one), `limited` (no room). Null when allowed.
         blocked:
           type: boolean
-          description: True when the effective limits include a limit-0 window (a hard block), independent of `allowed`.
+          description: True when the subject is blocked (a block entry, a limit-0 window, a capacity-0 bucket), independent of `allowed`.
         limit:
           type: integer
           description: Limit of the most restrictive window.
@@ -1145,35 +1324,89 @@ components:
           type: string
           maxLength: 40
           description: ISO 8601 instant the units were originally consumed at. Default now.
+    Algorithm:
+      type: string
+      enum: [sliding, token_bucket, leaky_bucket]
+      description: >-
+        `sliding` (default): `limits` windows. `token_bucket`: starts full with `capacity` tokens,
+        refills `refillPerSec` per second; a check takes `cost` tokens. `leaky_bucket`: starts empty,
+        drains `drainPerSec` per second; a check adds `cost` while it stays within `capacity`. A
+        release gives units back: to the window that was consumed (`consumedAt`) for `sliding`, into
+        the bucket now for the bucket algorithms.
+    Capacity:
+      type: integer
+      minimum: 0
+      maximum: 1000000000
+      description: Bucket size; 0 blocks every subject.
+    Rate:
+      type: number
+      exclusiveMinimum: 0
+      maximum: 1000000
     CreatePolicyRequest:
       type: object
       additionalProperties: false
-      required: [name, limits]
+      required: [name]
+      description: >-
+        `sliding` needs `limits`; `token_bucket` needs `capacity` and `refillPerSec`; `leaky_bucket`
+        needs `capacity` and `drainPerSec`. Fields of another algorithm are refused (`INVALID_LIMITS`).
       properties:
         name:
           $ref: '#/components/schemas/PolicyNameValue'
         description:
           type: string
           maxLength: 500
+        algorithm:
+          $ref: '#/components/schemas/Algorithm'
         limits:
           $ref: '#/components/schemas/Limits'
+        capacity:
+          $ref: '#/components/schemas/Capacity'
+        refillPerSec:
+          $ref: '#/components/schemas/Rate'
+        drainPerSec:
+          $ref: '#/components/schemas/Rate'
+        dryRun:
+          type: boolean
+          description: Count and report `wouldDeny`, never deny. Default false.
     PatchPolicyRequest:
       type: object
       additionalProperties: false
       minProperties: 1
+      description: >-
+        Fields of the current algorithm merge with the stored ones. Changing `algorithm` needs the
+        complete new definition and forgets the policy's counters and overrides.
       properties:
         description:
           type: string
           maxLength: 500
+        algorithm:
+          $ref: '#/components/schemas/Algorithm'
         limits:
           $ref: '#/components/schemas/Limits'
+        capacity:
+          $ref: '#/components/schemas/Capacity'
+        refillPerSec:
+          $ref: '#/components/schemas/Rate'
+        drainPerSec:
+          $ref: '#/components/schemas/Rate'
+        dryRun:
+          type: boolean
     OverrideRequest:
       type: object
       additionalProperties: false
-      required: [limits]
+      minProperties: 1
+      description: >-
+        `limits` for a sliding policy; `capacity` (and optionally the policy's rate field,
+        `refillPerSec` or `drainPerSec`, default the policy's) for a bucket policy.
       properties:
         limits:
           $ref: '#/components/schemas/Limits'
+        capacity:
+          $ref: '#/components/schemas/Capacity'
+        refillPerSec:
+          $ref: '#/components/schemas/Rate'
+        drainPerSec:
+          $ref: '#/components/schemas/Rate'
         note:
           type: string
           maxLength: 500
@@ -1183,17 +1416,33 @@ components:
           description: ISO 8601 instant, must be in the future. Null or omitted means no expiry.
     Policy:
       type: object
-      required: [name, description, limits, overrides, activeSubjects, last24h, createdBy, createdAt, updatedAt]
+      required: [name, description, algorithm, limits, capacity, refillPerSec, drainPerSec, dryRun, overrides, blocks, activeSubjects, last24h, createdBy, createdAt, updatedAt]
       properties:
         name:
           type: string
         description:
           type: string
+        algorithm:
+          $ref: '#/components/schemas/Algorithm'
         limits:
-          $ref: '#/components/schemas/Limits'
+          type: array
+          items:
+            $ref: '#/components/schemas/Limit'
+          description: Windows of a sliding policy; empty for bucket algorithms.
+        capacity:
+          type: [integer, "null"]
+        refillPerSec:
+          type: [number, "null"]
+        drainPerSec:
+          type: [number, "null"]
+        dryRun:
+          type: boolean
         overrides:
           type: integer
           description: Count of active subject overrides for this policy.
+        blocks:
+          type: integer
+          description: Subject blocks in force.
         activeSubjects:
           type: integer
           description: Distinct subjects with a live counter window right now.
@@ -1216,17 +1465,26 @@ components:
           format: date-time
     Override:
       type: object
-      required: [policy, subject, limits, blocked, note, expiresAt, expired, createdBy, createdAt, updatedAt]
+      required: [policy, subject, limits, capacity, rate, blocked, note, expiresAt, expired, createdBy, createdAt, updatedAt]
       properties:
         policy:
           type: string
         subject:
           type: string
         limits:
-          $ref: '#/components/schemas/Limits'
+          type: array
+          items:
+            $ref: '#/components/schemas/Limit'
+          description: Windows (sliding policy); empty for a bucket policy.
+        capacity:
+          type: [integer, "null"]
+          description: Bucket size (bucket policy); null for a sliding policy.
+        rate:
+          type: [number, "null"]
+          description: Refill or drain rate per second (bucket policy); null for a sliding policy.
         blocked:
           type: boolean
-          description: True when limits includes a limit-0 window.
+          description: True when limits includes a limit-0 window, or capacity is 0.
         note:
           type: string
         expiresAt:
@@ -1326,15 +1584,99 @@ components:
       properties:
         override:
           $ref: '#/components/schemas/Override'
+    Block:
+      type: object
+      required: [policy, subject, reason, expiresAt, expired, createdBy, createdAt]
+      properties:
+        policy:
+          type: string
+        subject:
+          type: string
+        reason:
+          type: string
+        expiresAt:
+          type: [string, "null"]
+          format: date-time
+        expired:
+          type: boolean
+        createdBy:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    BlockRequest:
+      type: object
+      additionalProperties: false
+      required: [subject]
+      properties:
+        subject:
+          $ref: '#/components/schemas/SubjectValue'
+        reason:
+          type: string
+          maxLength: 500
+        expiresAt:
+          type: [string, "null"]
+          maxLength: 40
+          description: ISO 8601 instant in the future (`INVALID_BLOCK` otherwise); null or omitted blocks until removed.
+    BlockResponse:
+      type: object
+      required: [block]
+      properties:
+        block:
+          $ref: '#/components/schemas/Block'
+    BlocksListResponse:
+      type: object
+      required: [items, total, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Block'
+        total:
+          type: integer
+          description: Blocks in force on the policy.
+        nextCursor:
+          type: [string, "null"]
+          description: Opaque; pass back as `cursor`. Null on the last page.
+    ResetSubjectsRequest:
+      type: object
+      additionalProperties: false
+      description: >-
+        Exactly one of `subjects` (at most 500, write role) or `all: true` (admin role).
+      oneOf:
+        - required: [subjects]
+        - required: [all]
+      properties:
+        subjects:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/SubjectValue'
+        all:
+          const: true
+    ResetSubjectsResponse:
+      type: object
+      required: [removed, subjects]
+      properties:
+        removed:
+          type: integer
+          description: Counter rows (windows and buckets) removed.
+        subjects:
+          type: [integer, "null"]
+          description: Distinct subjects named; null for `all`.
     SubjectUsageResponse:
       type: object
-      required: [usage, override]
+      required: [usage, override, block]
       properties:
         usage:
           $ref: '#/components/schemas/Decision'
         override:
           oneOf:
             - $ref: '#/components/schemas/Override'
+            - type: "null"
+        block:
+          oneOf:
+            - $ref: '#/components/schemas/Block'
             - type: "null"
     ResetUsageResponse:
       type: object

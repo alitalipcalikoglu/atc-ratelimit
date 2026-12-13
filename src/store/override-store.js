@@ -17,6 +17,7 @@ export class OverrideStore {
       counts: db.prepare(`SELECT policy, COUNT(*) AS n FROM overrides GROUP BY policy`),
       delete: db.prepare(`DELETE FROM overrides WHERE policy = ? AND subject = ?`),
       deleteExpired: db.prepare(`DELETE FROM overrides WHERE expires_at IS NOT NULL AND expires_at <= ?`),
+      deletePolicy: db.prepare(`DELETE FROM overrides WHERE policy = ?`),
     };
   }
 
@@ -54,6 +55,11 @@ export class OverrideStore {
   /** @param {string} policy @param {string} subject */
   delete(policy, subject) {
     return Number(this.stmt.delete.run(policy, subject).changes) > 0;
+  }
+
+  /** Every override of a policy (its algorithm changed, so their shape no longer fits). @param {string} policy */
+  deleteForPolicy(policy) {
+    return Number(this.stmt.deletePolicy.run(policy).changes);
   }
 
   /** @param {number} now */

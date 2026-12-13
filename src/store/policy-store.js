@@ -5,23 +5,23 @@ import { RateLimitError } from '../domain/errors.js';
 
 /** Persistence for policy definitions. */
 export class PolicyStore {
-  static COLUMNS = 'name, description, limits, created_by, created_at, updated_at';
+  static COLUMNS = 'name, description, limits, algorithm, capacity, refill_per_sec, drain_per_sec, dry_run, created_by, created_at, updated_at';
 
   /** @param {Database} db */
   constructor(db) {
     const C = PolicyStore.COLUMNS;
     this.stmt = {
-      insert: db.prepare(`INSERT INTO policies (${C}) VALUES (?, ?, ?, ?, ?, ?)`),
+      insert: db.prepare(`INSERT INTO policies (${C}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
       get: db.prepare(`SELECT ${C} FROM policies WHERE name = ?`),
       all: db.prepare(`SELECT ${C} FROM policies ORDER BY name`),
-      update: db.prepare(`UPDATE policies SET description = ?, limits = ?, updated_at = ? WHERE name = ?`),
+      update: db.prepare(`UPDATE policies SET description = ?, limits = ?, algorithm = ?, capacity = ?, refill_per_sec = ?, drain_per_sec = ?, dry_run = ?, updated_at = ? WHERE name = ?`),
       delete: db.prepare(`DELETE FROM policies WHERE name = ?`),
     };
   }
 
   /** @param {PolicyRow} r */
   insert(r) {
-    this.stmt.insert.run(r.name, r.description, r.limits, r.created_by, r.created_at, r.updated_at);
+    this.stmt.insert.run(r.name, r.description, r.limits, r.algorithm, r.capacity, r.refill_per_sec, r.drain_per_sec, r.dry_run, r.created_by, r.created_at, r.updated_at);
     return r;
   }
 
@@ -43,7 +43,7 @@ export class PolicyStore {
 
   /** @param {PolicyRow} r */
   update(r) {
-    this.stmt.update.run(r.description, r.limits, r.updated_at, r.name);
+    this.stmt.update.run(r.description, r.limits, r.algorithm, r.capacity, r.refill_per_sec, r.drain_per_sec, r.dry_run, r.updated_at, r.name);
     return r;
   }
 
