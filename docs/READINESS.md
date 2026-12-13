@@ -40,8 +40,9 @@ Schema (one migration block, `Database.MIGRATIONS[0]`):
   `GET /v1/policies/:name/stats` and `GET /v1/stats`.
 
 Migration mechanism: identical pattern to `atc-flags`/`atc-shortlink` — `Database.MIGRATIONS` array gated by
-`PRAGMA user_version`, each block in its own transaction. Fresh install and "upgrade from nothing"
-are the same today (one migration). No down-migration mechanism.
+`PRAGMA user_version`, each block in its own transaction; a database with data is snapshotted before
+the first pending one. Fresh install and "upgrade from nothing" are the same today (one migration). No
+down-migration mechanism.
 
 ## Health endpoint
 `GET /health` returns `{ status: 'ok' }` unconditionally, no I/O, cannot be slow or fail while the
@@ -49,8 +50,9 @@ process event loop is otherwise alive. Logged at `warn`.
 
 ## Readiness endpoint
 `GET /ready` calls `this.db.ping()` (`SELECT 1`), cached for `RateLimitApi.READY_CACHE_MS =
-10_000`ms — same mechanism as `atc-flags`/`atc-shortlink`. Read-only, no mutation, no discarded work, safe
-to poll at any interval.
+10_000`ms — same mechanism as `atc-flags`/`atc-shortlink`. A failure answers `503 { status: 'unavailable',
+error: 'a dependency is not ready' }` and logs the cause (never returned: the route needs no credentials).
+Read-only, no mutation, no discarded work, safe to poll at any interval.
 
 ## Graceful shutdown
 `SIGTERM`/`SIGINT` → `Application.shutdown(reason)` (idempotent guard). Order: stop the

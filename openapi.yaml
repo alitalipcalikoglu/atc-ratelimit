@@ -913,6 +913,12 @@ components:
           properties:
             code:
               type: string
+              description: >-
+                Stable machine-readable error code: `VALIDATION_FAILED`, `INVALID_LIMITS`, `COST_TOO_HIGH`,
+                `DUPLICATE_CHECK`, `INVALID_CONSUMED_AT`, `UNKNOWN_WINDOW` (400); `UNAUTHORIZED` (401); `FORBIDDEN`
+                (403); `POLICY_NOT_FOUND`, `OVERRIDE_NOT_FOUND`, `NOT_FOUND` (unknown route, 404); `POLICY_EXISTS`,
+                `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `BATCH_TOO_LARGE` (413, more checks than
+                `MAX_BATCH`); `RATE_LIMITED` (429, the API key's own request limit, not a policy decision).
             message:
               type: string
             details:

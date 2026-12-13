@@ -20,14 +20,19 @@ export class ApiKeyAuth {
     return this.core.hook;
   }
 
+  /** Core's lattice plus `check`: a `check` key only checks; `readwrite` and `admin` keys check too. */
+  static GRANTS = /** @type {Record<string, readonly string[]>} */ ({ ...CoreApiKeyAuth.GRANTS, check: ['check', 'readwrite', 'admin'] });
+
   /**
-   * Route-level guard on role.
+   * Route-level guard on role, registered as `preValidation` so a key without the role gets 403 before
+   * the body is validated.
    * @param {'check'|'read'|'write'} need
    */
   static require(need) {
     return CoreApiKeyAuth.require(need, {
       roleOf: (request) => /** @type {any} */ (request).apiKey?.role,
       makeError: (n) => new RateLimitError('FORBIDDEN', `this API key has no ${n} access`),
+      grants: ApiKeyAuth.GRANTS,
     });
   }
 

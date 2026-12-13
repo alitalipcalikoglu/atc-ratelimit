@@ -17,6 +17,7 @@ export const SHOP_KEY = 'p'.repeat(40);
 export function testEnv(overrides = {}) {
   return {
     PORT: '0',
+    ALLOW_EPHEMERAL_PORT: 'true',
     RATELIMIT_API_KEYS: `console:${RW_KEY},viewer:${READ_KEY}:read,admin:${WRITE_KEY}:write,gateway:${CHECK_KEY}:check,shop:${SHOP_KEY}:readwrite:api+login`,
     DB_PATH: ':memory:',
     LOG_LEVEL: 'silent',

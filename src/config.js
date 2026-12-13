@@ -1,3 +1,4 @@
+import { ApiKeyAuth as CoreApiKeyAuth } from '@atc-web/atc-service-core/auth';
 import { ConfigError, EnvReader, parseApiKeys, parseAudit } from '@atc-web/atc-service-core/config';
 
 /** @typedef {import('./types.js').ApiKey} ApiKey */
@@ -9,7 +10,8 @@ export { ConfigError };
 export class Config {
   static MIN_SECRET_LENGTH = 32;
   static POLICY_PATTERN = /^[a-z0-9]+([.\-_][a-z0-9]+)*$/;
-  static ROLES = ['check', 'read', 'write', 'readwrite'];
+  /** The platform scheme (`read|write|readwrite|admin`) plus this service's `check` role (checks only). */
+  static ROLES = ['check', ...CoreApiKeyAuth.ROLES];
 
   /** @param {import('./types.js').ConfigValues} v */
   constructor(v) {
@@ -54,7 +56,7 @@ export class Config {
     if (Boolean(certPath) !== Boolean(keyPath)) throw new ConfigError('TLS_CERT_PATH and TLS_KEY_PATH must be set together');
 
     return new Config({
-      port: r.integer('PORT', 3011, { min: 0, max: 65535 }),
+      port: r.port('PORT', 3011),
       host: r.optional('HOST') || '0.0.0.0',
       logLevel: r.optional('LOG_LEVEL') || 'info',
       trustProxy: r.boolean('TRUST_PROXY', false),

@@ -14,7 +14,7 @@ test('Config: rejects bad input', () => {
   const bad = (/** @type {Record<string,string>} */ o, /** @type {RegExp} */ re) => assert.throws(() => Config.fromEnv(testEnv(o)), (e) => e instanceof ConfigError && re.test(e.message));
   bad({ RATELIMIT_API_KEYS: '' }, /RATELIMIT_API_KEYS is required/);
   bad({ RATELIMIT_API_KEYS: 'a:short' }, /at least 32/);
-  bad({ RATELIMIT_API_KEYS: `a:${'a'.repeat(40)}:owner` }, /one of check, read, write, readwrite/);
+  bad({ RATELIMIT_API_KEYS: `a:${'a'.repeat(40)}:owner` }, /one of check, read, write, readwrite, admin/);
   bad({ RATELIMIT_API_KEYS: `a:${'a'.repeat(40)}:read:Bad Policy` }, /invalid policy/);
   bad({ RATELIMIT_API_KEYS: `a:${'a'.repeat(40)},b:${'a'.repeat(40)}` }, /secrets must be unique/);
   bad({ MAX_BATCH: '0' }, />= 1/);
@@ -25,4 +25,10 @@ test('Config: POLICY_SEEDS parses name=limit/window[+…] and rejects bad entrie
   const c = Config.fromEnv(testEnv({ POLICY_SEEDS: 'auth-public=20/60, api=100/60+1000/3600' }));
   assert.deepEqual(c.policySeeds.map((p) => [p.name, p.limits.map((l) => `${l.limit}/${l.window}`)]), [['auth-public', ['20/60']], ['api', ['100/60', '1000/3600']]]);
   for (const bad of ['x', '=5/60', 'a=5', 'a=5/60,a=1/60', 'A B=5/60']) assert.throws(() => Config.fromEnv(testEnv({ POLICY_SEEDS: bad })), ConfigError, bad);
+});
+
+test('contract: admin is a role that checks, reads and writes; PORT 0 only with ALLOW_EPHEMERAL_PORT', () => {
+  const c = Config.fromEnv({ ...testEnv(), RATELIMIT_API_KEYS: `ops:${'z'.repeat(40)}:admin` });
+  assert.deepEqual(c.apiKeys.map((k) => k.role), ['admin']);
+  assert.throws(() => Config.fromEnv({ ...testEnv(), ALLOW_EPHEMERAL_PORT: '', PORT: '0' }), /ALLOW_EPHEMERAL_PORT/);
 });

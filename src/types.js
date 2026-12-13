@@ -2,7 +2,7 @@
  * Shared JSDoc typedefs for the ratelimit service. No runtime exports.
  */
 
-/** @typedef {'check'|'read'|'write'|'readwrite'} KeyRole */
+/** @typedef {'check'|'read'|'write'|'readwrite'|'admin'} KeyRole */
 
 /**
  * @typedef {object} ApiKey

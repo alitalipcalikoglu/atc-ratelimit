@@ -42,7 +42,7 @@ npm run typecheck
 - **An override** replaces the policy's windows for one subject (a partner's larger quota, a smaller plan) and can expire; a limit of `0` blocks the subject.
 - **Sliding window**: two counters per subject and window, current and previous fixed window, weighted by overlap. No request log, no double burst at window boundaries; `retryAfter` accounts for the decay.
 - **Statistics**: allowed and denied per policy per hour, kept `STATS_RETENTION_DAYS`; top consumers per window; one subject's usage.
-- **Keys** are `id:secret[:role[:policies]]` with roles `check` (checks only), `read`, `write`, `readwrite`; a policy scope hides and protects every other policy.
+- **Keys** are `id:secret[:role[:policies]]` with the platform roles `read`, `write`, `readwrite` (default), `admin` plus `check` (checks only; `readwrite` and `admin` check too); a policy scope hides and protects every other policy. A key without the role gets `403 FORBIDDEN` before the body is validated.
 
 ## Boundaries
 
@@ -76,7 +76,8 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 
 ## Conventions
 
-- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. Policies and the top list are complete (`nextCursor: null`); overrides page by subject. Policy names and subjects are natural keys.
+- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. Policies and the top list are complete (`nextCursor: null`); overrides page by subject and also carry `total` (the count of overrides on the policy, a documented exception to the plain shape).
+- Errors are `{ "error": { "code", "message" } }`: `VALIDATION_FAILED`, `INVALID_LIMITS`, `COST_TOO_HIGH`, `DUPLICATE_CHECK`, `INVALID_CONSUMED_AT`, `UNKNOWN_WINDOW` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `POLICY_NOT_FOUND`, `OVERRIDE_NOT_FOUND`, `NOT_FOUND` (404); `POLICY_EXISTS`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `BATCH_TOO_LARGE` (413); `RATE_LIMITED` (429). Full contract: [openapi.yaml](openapi.yaml). Policy names and subjects are natural keys.
 - Policy creation honours `Idempotency-Key`: a repeat with the same key (per API key and caller — the console's `X-Actor` counts — for 24 h) replays the first 2xx answer with `Idempotent-Replayed: true`; another body is `409 IDEMPOTENCY_MISMATCH`. Checks are not idempotent by design: each call consumes.
 
 ## Examples
