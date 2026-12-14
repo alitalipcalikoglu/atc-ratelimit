@@ -368,8 +368,25 @@ paths:
       description: >-
         Requires a `read` (or `readwrite`) API key. Filtered to the key's own `policies` scope when
         it has one (`policies: null` on the key sees every policy). Never scope-forbidden — an
-        out-of-scope policy is silently omitted rather than causing a `403`.
+        out-of-scope policy is silently omitted rather than causing a `403`. Ordered by name, paged
+        with `limit` and an opaque `cursor`.
       x-required-role: read
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Page size, 1-200. Default 50.
+          schema:
+            type: string
+            pattern: '^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$'
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque `nextCursor` from the previous page; anything else is `400 INVALID_CURSOR`.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 512
       responses:
         '200':
           description: Policies visible to this key.
@@ -382,6 +399,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PoliciesListResponse'
+        '400':
+          description: Validation failed or `INVALID_CURSOR`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -538,7 +561,9 @@ paths:
       description: >-
         Requires a `read` (or `readwrite`) API key, scoped to this policy. `window` defaults to the
         policy's first (shortest) configured window when omitted; a `window` value that is not one
-        of the policy's configured windows is `400 UNKNOWN_WINDOW`.
+        of the policy's configured windows is `400 UNKNOWN_WINDOW`. Ranked by usage (highest first,
+        ties by subject) and paged with `limit` and an opaque `cursor`. The ranking is computed at
+        each call, so a subject whose usage moves between two pages can appear twice or not at all.
       x-required-role: read
       x-policy-scoped: true
       parameters:
@@ -553,10 +578,18 @@ paths:
         - name: limit
           in: query
           required: false
-          description: Maximum subjects to return, 1-1000. Default 20.
+          description: Page size, 1-200. Default 50.
           schema:
             type: string
-            pattern: '^([1-9]|[1-9][0-9]|[1-9][0-9][0-9]|1000)$'
+            pattern: '^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$'
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque `nextCursor` from the previous page; anything else is `400 INVALID_CURSOR`.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 512
       responses:
         '200':
           description: Top subjects by usage in the resolved window.
@@ -570,7 +603,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/TopResponse'
         '400':
-          description: Validation failed, or `window` does not match any configured window (`UNKNOWN_WINDOW`).
+          description: Validation failed, `INVALID_CURSOR`, or `window` does not match any configured window (`UNKNOWN_WINDOW`).
           content:
             application/json:
               schema:
@@ -602,11 +635,11 @@ paths:
         - name: cursor
           in: query
           required: false
-          description: Opaque `nextCursor` from the previous page.
+          description: Opaque `nextCursor` from the previous page; anything else is `400 INVALID_CURSOR`.
           schema:
             type: string
             minLength: 1
-            maxLength: 200
+            maxLength: 512
       responses:
         '200':
           description: Overrides for this policy.
@@ -620,7 +653,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/OverridesListResponse'
         '400':
-          $ref: '#/components/responses/ValidationFailed'
+          description: Validation failed or `INVALID_CURSOR`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1511,7 +1548,7 @@ components:
       type: object
       required: [items, nextCursor]
       properties:
-        nextCursor: { type: 'null', description: Always null; the list is complete. }
+        nextCursor: { type: [string, 'null'], description: Opaque; pass it back as `cursor` for the next page. `null` on the last page. }
         items:
           type: array
           items:
@@ -1546,7 +1583,7 @@ components:
       type: object
       required: [window, limit, items, nextCursor]
       properties:
-        nextCursor: { type: 'null', description: Always null; the top list is one ranked page. }
+        nextCursor: { type: [string, 'null'], description: Opaque; pass it back as `cursor` for the next page of the ranking. `null` on the last page. }
         window:
           type: integer
           description: The resolved window (seconds) these results were computed against.

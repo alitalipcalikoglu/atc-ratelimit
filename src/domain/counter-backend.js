@@ -113,11 +113,13 @@ export class CounterBackend {
   }
 
   /**
-   * Subjects of a bucket policy furthest from the bucket's resting state right now.
+   * Subjects of a bucket policy furthest from the bucket's resting state right now, unrounded, ordered
+   * by usage descending then subject; `after` is the keyset position of the previous page.
    * @param {string} policy @param {import('../types.js').BucketSpec} spec @param {number} now @param {number} limit
+   * @param {{ used: number, subject: string }|null} [after]
    * @returns {{ subject: string, used: number }[]}
    */
-  topBuckets(policy, spec, now, limit) {
+  topBuckets(policy, spec, now, limit, after) {
     throw new Error('CounterBackend.topBuckets: not implemented');
   }
 
@@ -132,11 +134,13 @@ export class CounterBackend {
   }
 
   /**
-   * Subjects with the highest sliding-window usage of one window right now.
+   * Subjects with the highest sliding-window usage of one window right now, unrounded, ordered by usage
+   * descending then subject; `after` is the keyset position of the previous page.
    * @param {string} policy @param {number} window @param {number} curStart @param {number} weight @param {number} limit
+   * @param {{ used: number, subject: string }|null} [after]
    * @returns {{ subject: string, used: number }[]}
    */
-  top(policy, window, curStart, weight, limit) {
+  top(policy, window, curStart, weight, limit, after) {
     throw new Error('CounterBackend.top: not implemented');
   }
 

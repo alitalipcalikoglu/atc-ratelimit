@@ -26,10 +26,10 @@ rcurl "$RL/v1/policies/api/top?window=60&limit=10"
 ```
 
 ```json
-{ "window": 60, "limit": 100, "items": [ { "subject": "key_7f3a", "used": 63.5 }, { "subject": "key_09c1", "used": 41 } ] }
+{ "window": 60, "limit": 100, "items": [ { "subject": "key_7f3a", "used": 63.5 }, { "subject": "key_09c1", "used": 41 } ], "nextCursor": "eyJ1Ijo0MSwicyI6ImtleV8wOWMxIn0" }
 ```
 
-`window` must be one of the policy's windows (default: the shortest). `used` is the sliding estimate at the time of the call, so fractions appear.
+`window` must be one of the policy's windows (default: the shortest). `used` is the sliding estimate at the time of the call, so fractions appear. The ranking is paged: `limit` 1-200 (default 50), pass `nextCursor` back as `cursor` for the next subjects (`400 INVALID_CURSOR` for anything else). Each page is computed when it is asked for: a subject whose usage moves between two pages can appear twice or not at all.
 
 ## Hourly statistics
 

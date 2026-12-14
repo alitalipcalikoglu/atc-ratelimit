@@ -12,6 +12,8 @@ export class Schemas {
   static cursor = { type: 'string', minLength: 1, maxLength: 512 };
   static spec = { limits: Schemas.limits, algorithm: Schemas.algorithm, capacity: Schemas.capacity, refillPerSec: Schemas.rate, drainPerSec: Schemas.rate };
   static limit = { type: 'string', pattern: '^([1-9]|[1-9][0-9]|[1-9][0-9][0-9]|1000)$' };
+  /** 1-200: the policy list and the top subjects. */
+  static pageLimit = { type: 'string', pattern: '^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$' };
 
   /**
    * @param {string[]} required
@@ -38,8 +40,8 @@ export class Schemas {
 
   static nameParams = { type: 'object', properties: { name: Schemas.name }, required: ['name'] };
   static subjectParams = { type: 'object', properties: { name: Schemas.name, subject: Schemas.subject }, required: ['name', 'subject'] };
-  static listQuery = { type: 'object', additionalProperties: false, properties: { limit: Schemas.limit, cursor: Schemas.subject } };
   static pageQuery = { type: 'object', additionalProperties: false, properties: { limit: Schemas.limit, cursor: Schemas.cursor } };
-  static topQuery = { type: 'object', additionalProperties: false, properties: { window: { type: 'string', pattern: '^[1-9][0-9]{0,7}$' }, limit: Schemas.limit } };
+  static policiesQuery = { type: 'object', additionalProperties: false, properties: { limit: Schemas.pageLimit, cursor: Schemas.cursor } };
+  static topQuery = { type: 'object', additionalProperties: false, properties: { window: { type: 'string', pattern: '^[1-9][0-9]{0,7}$' }, limit: Schemas.pageLimit, cursor: Schemas.cursor } };
   static statsQuery = { type: 'object', additionalProperties: false, properties: { hours: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|[1-6][0-9][0-9]|7[0-1][0-9]|720)$' } } };
 }

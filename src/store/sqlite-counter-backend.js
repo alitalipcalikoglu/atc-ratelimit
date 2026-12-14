@@ -96,17 +96,17 @@ export class SqliteCounterBackend extends CounterBackend {
     return this.counters.resetAll(policy);
   }
 
-  /** @param {string} policy @param {import('../types.js').BucketSpec} spec @param {number} now @param {number} limit */
-  topBuckets(policy, spec, now, limit) {
-    return this.counters.topBuckets(policy, spec, now, limit);
+  /** @param {string} policy @param {import('../types.js').BucketSpec} spec @param {number} now @param {number} limit @param {{ used: number, subject: string }|null} [after] */
+  topBuckets(policy, spec, now, limit, after = null) {
+    return this.counters.topBuckets(policy, spec, now, limit, after);
   }
 
   /** Nothing to do: the policy's rows go with its `ON DELETE CASCADE`. @param {string} _policy */
   forget(_policy) {}
 
-  /** @param {string} policy @param {number} window @param {number} curStart @param {number} weight @param {number} limit */
-  top(policy, window, curStart, weight, limit) {
-    return this.counters.top(policy, window, curStart, weight, limit);
+  /** @param {string} policy @param {number} window @param {number} curStart @param {number} weight @param {number} limit @param {{ used: number, subject: string }|null} [after] */
+  top(policy, window, curStart, weight, limit, after = null) {
+    return this.counters.top(policy, window, curStart, weight, limit, after);
   }
 
   /** @param {string} policy @param {number} now */

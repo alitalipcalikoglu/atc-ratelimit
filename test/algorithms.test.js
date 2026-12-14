@@ -74,7 +74,7 @@ test('Service: token_bucket and leaky_bucket policies check, batch all-or-nothin
   assert.equal(service.check({ policy: 'leak', subject: 'a' }).allowed, false);
   const rel = service.release({ policy: 'leak', subject: 'a', consumedAt: new Date(clock.t - 3_600_000).toISOString() });
   assert.deepEqual([rel.allowed, rel.limits[0].used], [true, 1], 'a bucket release ignores consumedAt windows and gives the unit back now');
-  assert.deepEqual(service.top('leak', undefined, 10), { window: 0, limit: 2, items: [{ subject: 'a', used: 1 }] });
+  assert.deepEqual(service.top('leak', undefined, 10), { window: 0, limit: 2, items: [{ subject: 'a', used: 1 }], next: null });
   assert.throws(() => service.top('leak', 60, 10), (/** @type {any} */ e) => e.code === 'UNKNOWN_WINDOW');
   assert.throws(() => service.check({ policy: 'tok', subject: 'a', cost: 3 }), (/** @type {any} */ e) => e.code === 'COST_TOO_HIGH');
 });

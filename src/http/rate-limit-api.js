@@ -4,7 +4,7 @@ import Fastify from 'fastify';
 import { AuditClient } from '@atc-web/atc-service-core/audit';
 import { createErrorHandler, jsonParser, registerInfo, registerOpenApi, registerProbes, registerRequestContext, requestOptions } from '@atc-web/atc-service-core/fastify';
 import { Idempotency } from '@atc-web/atc-service-core/idempotency';
-import { Cursor, CursorError } from '@atc-web/atc-service-core/pagination';
+import { Cursor } from '@atc-web/atc-service-core/pagination';
 import { RateLimitError } from '../domain/errors.js';
 import { ApiKeyAuth } from './api-key-auth.js';
 import { Schemas } from './schemas.js';
@@ -20,6 +20,15 @@ import { RateLimitService } from '../domain/rate-limit-service.js';
 /** HTTP surface: checks (check role), policy and override management (write), usage and statistics (read). */
 export class RateLimitApi {
   static READY_CACHE_MS = 10_000;
+
+  /** `{ n }`: the last policy name of the previous page. @param {Record<string, unknown>} p @returns {p is { n: string }} */
+  static isNameCursor(p) { return typeof p.n === 'string' && p.n.length > 0 && p.n.length <= 128; }
+
+  /** `{ s }`: the last subject of the previous page (overrides, blocks). @param {Record<string, unknown>} p @returns {p is { s: string }} */
+  static isSubjectCursor(p) { return typeof p.s === 'string' && p.s.length > 0 && p.s.length <= 256; }
+
+  /** `{ u, s }`: usage and subject of the last ranked subject of the previous page. @param {Record<string, unknown>} p @returns {p is { u: number, s: string }} */
+  static isTopCursor(p) { return typeof p.u === 'number' && Number.isFinite(p.u) && p.u > 0 && RateLimitApi.isSubjectCursor(p); }
 
   /**
    * @param {object} deps
@@ -132,7 +141,14 @@ export class RateLimitApi {
       reply.header('location', `/v1/policies/${row.name}`);
       return reply.code(201).send({ policy: view(row) });
     });
-    api.get('/policies', read, async (request) => ({ items: visible(request).map(view), nextCursor: null }));
+    api.get('/policies', { ...read, schema: { querystring: Schemas.policiesQuery } }, async (request) => {
+      const q = query(request);
+      const limit = Number(q.limit ?? 50);
+      const after = q.cursor ? Cursor.decode(String(q.cursor), RateLimitApi.isNameCursor).n : '';
+      const rows = visible(request).filter((p) => p.name > after).sort((a, b) => (a.name < b.name ? -1 : 1)).slice(0, limit + 1);
+      const page = rows.slice(0, limit);
+      return { items: page.map(view), nextCursor: rows.length > limit ? Cursor.encode({ n: page[page.length - 1].name }) : null };
+    });
     api.get('/policies/:name', { ...read, schema: { params: Schemas.nameParams } }, async (request) => ({ policy: view(s.getPolicy(name(request))) }));
     api.patch('/policies/:name', { config: { audit: AuditClient.route('atc-ratelimit.policy.update', (r) => ({ type: 'policy', id: /** @type {any} */ (r.params).name }), (r) => ({ patch: r.body })) }, ...write, schema: { params: Schemas.nameParams, body: Schemas.patchPolicy } }, async (request) => ({ policy: view(s.updatePolicy(name(request), /** @type {any} */ (request.body))) }));
     api.delete('/policies/:name', { config: { audit: AuditClient.route('atc-ratelimit.policy.delete', (r) => ({ type: 'policy', id: /** @type {any} */ (r.params).name })) }, ...write, schema: { params: Schemas.nameParams } }, async (request, reply) => { s.removePolicy(name(request)); return reply.code(204).send(); });
@@ -142,18 +158,21 @@ export class RateLimitApi {
     });
     api.get('/policies/:name/top', { ...read, schema: { params: Schemas.nameParams, querystring: Schemas.topQuery } }, async (request) => {
       const q = query(request);
-      return { ...s.top(name(request), q.window ? Number(q.window) : undefined, Number(q.limit ?? 20)), nextCursor: null };
+      const after = q.cursor ? Cursor.decode(String(q.cursor), RateLimitApi.isTopCursor) : null;
+      const { next, ...r } = s.top(name(request), q.window ? Number(q.window) : undefined, Number(q.limit ?? 50), after ? { used: after.u, subject: after.s } : null);
+      return { ...r, nextCursor: next ? Cursor.encode({ u: next.used, s: next.subject }) : null };
     });
 
     // ---- overrides
-    api.get('/policies/:name/overrides', { ...read, schema: { params: Schemas.nameParams, querystring: Schemas.listQuery } }, async (request) => {
+    api.get('/policies/:name/overrides', { ...read, schema: { params: Schemas.nameParams, querystring: Schemas.pageQuery } }, async (request) => {
       const q = query(request);
       const n = name(request);
       s.getPolicy(n);
       const limit = Number(q.limit ?? 50);
-      const rows = this.overrides.list(n, limit + 1, q.cursor ? String(q.cursor) : '');
+      const after = q.cursor ? Cursor.decode(String(q.cursor), RateLimitApi.isSubjectCursor).s : '';
+      const rows = this.overrides.list(n, limit + 1, after);
       const page = rows.slice(0, limit);
-      return { items: page.map((o) => Views.override(o, s.now())), total: this.overrides.count(n), nextCursor: rows.length > limit ? page[page.length - 1].subject : null };
+      return { items: page.map((o) => Views.override(o, s.now())), total: this.overrides.count(n), nextCursor: rows.length > limit ? Cursor.encode({ s: page[page.length - 1].subject }) : null };
     });
     api.put('/policies/:name/overrides/:subject', { config: { audit: AuditClient.route('atc-ratelimit.override.set', (r) => ({ type: 'subject', id: /** @type {any} */ (r.params).subject }), (r) => ({ policy: /** @type {any} */ (r.params).name, ...(/** @type {object} */ (r.body ?? {})) })) }, ...write, schema: { params: Schemas.subjectParams, body: Schemas.override } }, async (request) => ({ override: Views.override(s.setOverride(name(request), subject(request), /** @type {any} */ (request.body), request.apiKey.id), s.now()) }));
     api.delete('/policies/:name/overrides/:subject', { config: { audit: AuditClient.route('atc-ratelimit.override.delete', (r) => ({ type: 'subject', id: /** @type {any} */ (r.params).subject }), (r) => ({ policy: /** @type {any} */ (r.params).name })) }, ...write, schema: { params: Schemas.subjectParams } }, async (request, reply) => { s.removeOverride(name(request), subject(request)); return reply.code(204).send(); });
@@ -184,10 +203,7 @@ export class RateLimitApi {
       const n = name(request);
       s.getPolicy(n);
       const limit = Number(q.limit ?? 50);
-      let after = '';
-      if (q.cursor) {
-        try { after = Cursor.decode(q.cursor, /** @type {(p: Record<string, unknown>) => p is { s: string }} */ ((p) => typeof p.s === 'string')).s; } catch (err) { if (err instanceof CursorError) throw new RateLimitError('INVALID_CURSOR', 'cursor is not valid'); throw err; }
-      }
+      const after = q.cursor ? Cursor.decode(String(q.cursor), RateLimitApi.isSubjectCursor).s : '';
       const rows = this.blocks.list(n, limit + 1, after);
       const page = rows.slice(0, limit);
       return { items: page.map((b) => Views.block(b, s.now())), total: this.blocks.count(n, s.now()), nextCursor: rows.length > limit ? Cursor.encode({ s: page[page.length - 1].subject }) : null };

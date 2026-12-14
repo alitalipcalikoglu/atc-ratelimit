@@ -94,15 +94,22 @@ test('API: policy lifecycle, checks, batch, release, overrides, usage, top, stat
   res = await app.inject({ url: '/v1/policies/api/overrides?limit=10', headers: bearer(READ_KEY) });
   assert.deepEqual([json(res).total, json(res).items.map((/** @type {any} */ o) => o.subject)], [2, ['abuser', 'partner-1']]);
   res = await app.inject({ url: '/v1/policies/api/overrides?limit=1', headers: bearer(READ_KEY) });
-  assert.deepEqual([json(res).items[0].subject, json(res).nextCursor], ['abuser', 'abuser']);
-  res = await app.inject({ url: '/v1/policies/api/overrides?limit=1&cursor=abuser', headers: bearer(READ_KEY) });
+  assert.equal(json(res).items[0].subject, 'abuser');
+  assert.notEqual(json(res).nextCursor, 'abuser', 'the cursor is opaque, not the raw subject');
+  res = await app.inject({ url: `/v1/policies/api/overrides?limit=1&cursor=${json(res).nextCursor}`, headers: bearer(READ_KEY) });
   assert.deepEqual([json(res).items[0].subject, json(res).nextCursor], ['partner-1', null], 'the last page has no cursor');
   assert.equal((await app.inject({ method: 'PUT', url: '/v1/policies/api/overrides/x', headers: bearer(WRITE_KEY), payload: { limits: [{ window: 60, limit: 1 }], expiresAt: '2020-01-01T00:00:00Z' } })).statusCode, 400);
   assert.equal((await app.inject({ method: 'DELETE', url: '/v1/policies/api/overrides/abuser', headers: bearer(WRITE_KEY) })).statusCode, 204);
   assert.equal((await app.inject({ method: 'DELETE', url: '/v1/policies/api/overrides/abuser', headers: bearer(WRITE_KEY) })).statusCode, 404);
 
   res = await app.inject({ url: '/v1/policies/api/top?limit=2', headers: bearer(READ_KEY) });
-  assert.deepEqual(json(res), { window: 60, limit: 3, items: [{ subject: '203.0.113.7', used: 2 }, { subject: 'partner-1', used: 2 }], nextCursor: null });
+  const top1 = json(res);
+  assert.deepEqual({ ...top1, nextCursor: typeof top1.nextCursor }, { window: 60, limit: 3, items: [{ subject: '203.0.113.7', used: 2 }, { subject: 'partner-1', used: 2 }], nextCursor: 'string' });
+  res = await app.inject({ url: `/v1/policies/api/top?limit=2&cursor=${top1.nextCursor}`, headers: bearer(READ_KEY) });
+  const top2 = json(res);
+  assert.equal(top2.nextCursor, null, 'the last page has no cursor');
+  assert.equal(top2.items.some((/** @type {any} */ i) => top1.items.some((/** @type {any} */ j) => j.subject === i.subject)), false, 'no subject twice');
+  assert.ok(top2.items.length >= 1 && top2.items.every((/** @type {any} */ i) => i.used <= 2));
   assert.equal((await app.inject({ url: '/v1/policies/api/top?window=7', headers: bearer(READ_KEY) })).statusCode, 400);
   res = await app.inject({ url: '/v1/policies/api', headers: bearer(READ_KEY) });
   assert.deepEqual([json(res).policy.overrides, json(res).policy.activeSubjects, json(res).policy.last24h], [1, 3, { allowed: 5, denied: 3 }]);

@@ -70,11 +70,11 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | POST | `/v1/check/batch` | check | `{ checks: [{ policy, subject, cost? }], peek? }` → `{ allowed, results }`, all-or-nothing. |
 | POST | `/v1/release` | check | `{ policy, subject, cost?, consumedAt? }` gives units back → state. |
 | POST | `/v1/policies` | write | `{ name, description?, algorithm?, limits? \| capacity + refillPerSec \| capacity + drainPerSec, dryRun? }` → `201 { policy }`. |
-| GET | `/v1/policies`, `/v1/policies/:name` | read | Visible policies with overrides, active subjects and 24 h totals; one policy. |
+| GET | `/v1/policies`, `/v1/policies/:name` | read | Visible policies with overrides, active subjects and 24 h totals, by name (`limit` 1-200, default 50, opaque `cursor`); one policy. |
 | PATCH / DELETE | `/v1/policies/:name` | write | `{ description?, algorithm?, limits?, capacity?, refillPerSec?, drainPerSec?, dryRun? }`; delete with overrides, blocks, counters and statistics. |
 | GET | `/v1/policies/:name/stats` | read | `hours` (default 24, up to 720) → hourly `{ allowed, denied }` series. |
-| GET | `/v1/policies/:name/top` | read | `window` (default shortest), `limit` → subjects by current usage. |
-| GET | `/v1/policies/:name/overrides` | read | Overrides by subject (`limit`, `cursor`). |
+| GET | `/v1/policies/:name/top` | read | `window` (default shortest), `limit` (1-200, default 50), `cursor` → subjects by current usage, highest first. |
+| GET | `/v1/policies/:name/overrides` | read | Overrides by subject (`limit`, opaque `cursor`). |
 | PUT / DELETE | `/v1/policies/:name/overrides/:subject` | write | `{ limits \| capacity + rate?, note?, expiresAt? }` replaces; delete. |
 | GET | `/v1/policies/:name/subjects/:subject` | read | `{ usage, override, block }` without charging. |
 | DELETE | `/v1/policies/:name/subjects/:subject/usage` | write | Forget the subject's counters → `{ removed }`. |
@@ -87,7 +87,7 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 
 ## Conventions
 
-- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. Policies and the top list are complete (`nextCursor: null`); overrides page by subject and also carry `total` (the count of overrides on the policy, a documented exception to the plain shape); blocks page with an opaque cursor (`400 INVALID_CURSOR` for anything else) and also carry `total`.
+- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. Every cursor is opaque; anything that is not a `nextCursor` of that list is `400 INVALID_CURSOR`. Policies page by name and the top list by usage (`limit` 1-200, default 50; the ranking is computed at each call, so a subject whose usage moves between two pages can appear twice or not at all); overrides and blocks page by subject and also carry `total` (the count on the policy, a documented exception to the plain shape).
 - Errors are `{ "error": { "code", "message" } }`: `VALIDATION_FAILED`, `INVALID_LIMITS`, `COST_TOO_HIGH`, `DUPLICATE_CHECK`, `INVALID_CONSUMED_AT`, `UNKNOWN_WINDOW`, `INVALID_BLOCK`, `INVALID_CURSOR` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `POLICY_NOT_FOUND`, `OVERRIDE_NOT_FOUND`, `BLOCK_NOT_FOUND`, `NOT_FOUND` (404); `POLICY_EXISTS`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `BATCH_TOO_LARGE` (413); `RATE_LIMITED` (429). Full contract: [openapi.yaml](openapi.yaml). Policy names and subjects are natural keys.
 - Policy creation honours `Idempotency-Key`: a repeat with the same key (per API key and caller — the console's `X-Actor` counts — for 24 h) replays the first 2xx answer with `Idempotent-Replayed: true`; another body is `409 IDEMPOTENCY_MISMATCH`. Checks are not idempotent by design: each call consumes.
 

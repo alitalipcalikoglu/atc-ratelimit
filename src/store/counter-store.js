@@ -13,7 +13,7 @@ export class CounterStore {
       release: db.prepare(`UPDATE counters SET count = MAX(0, count - ?) WHERE policy = ? AND subject = ? AND window = ? AND window_start = ?`),
       reset: db.prepare(`DELETE FROM counters WHERE policy = ? AND subject = ?`),
       top: db.prepare(`SELECT subject, SUM(CASE WHEN window_start = ? THEN count ELSE count * ? END) AS used FROM counters
-        WHERE policy = ? AND window = ? AND window_start IN (?, ?) GROUP BY subject HAVING used > 0 ORDER BY used DESC, subject LIMIT ?`),
+        WHERE policy = ? AND window = ? AND window_start IN (?, ?) GROUP BY subject HAVING used > 0 AND (? IS NULL OR used < ? OR (used = ? AND subject > ?)) ORDER BY used DESC, subject LIMIT ?`),
       total: db.prepare(`SELECT (SELECT COUNT(*) FROM counters) + (SELECT COUNT(*) FROM buckets) AS n`),
       subjects: db.prepare(`SELECT COUNT(*) AS n FROM (SELECT subject FROM counters WHERE policy = ? AND window_start + window * 1000 > ?
         UNION SELECT subject FROM buckets WHERE policy = ? AND idle_at > ?)`),
@@ -27,7 +27,7 @@ export class CounterStore {
       bucketLive: db.prepare(`SELECT policy, subject, level, updated_at, idle_at FROM buckets WHERE idle_at > ?`),
       // Usage now: tokens missing from a full token bucket, or water left in a leaky one.
       bucketTop: db.prepare(`SELECT subject, CASE WHEN ? = 'token' THEN ? - MIN(?, level + (? - updated_at) / 1000.0 * ?) ELSE MAX(0, level - (? - updated_at) / 1000.0 * ?) END AS used
-        FROM buckets WHERE policy = ? AND idle_at > ? AND used > 0 ORDER BY used DESC, subject LIMIT ?`),
+        FROM buckets WHERE policy = ? AND idle_at > ? AND used > 0 AND (? IS NULL OR used < ? OR (used = ? AND subject > ?)) ORDER BY used DESC, subject LIMIT ?`),
       cleanup: db.prepare(`DELETE FROM counters WHERE window_start + window * 2000 <= ?`),
       decide: db.prepare(`INSERT INTO decisions (policy, hour_start, allowed, denied) VALUES (?, ?, ?, ?)
         ON CONFLICT (policy, hour_start) DO UPDATE SET allowed = allowed + excluded.allowed, denied = denied + excluded.denied`),
@@ -85,10 +85,14 @@ export class CounterStore {
     return Number(this.stmt.resetAll.run(policy).changes) + Number(this.stmt.bucketResetAll.run(policy).changes);
   }
 
-  /** @param {string} policy @param {import('../types.js').BucketSpec} spec @param {number} now @param {number} limit */
-  topBuckets(policy, spec, now, limit) {
-    return /** @type {{ subject: string, used: number }[]} */ (this.stmt.bucketTop.all(spec.kind, spec.capacity, spec.capacity, now, spec.rate, now, spec.rate, policy, now, limit))
-      .map((r) => ({ subject: r.subject, used: Math.round(Number(r.used) * 100) / 100 }));
+  /**
+   * Bucket subjects furthest from the resting state right now, unrounded.
+   * @param {string} policy @param {import('../types.js').BucketSpec} spec @param {number} now @param {number} limit
+   * @param {{ used: number, subject: string }|null} [after] Keyset position: rows ranked after it (lower usage, or the same usage and a later subject).
+   */
+  topBuckets(policy, spec, now, limit, after = null) {
+    return /** @type {{ subject: string, used: number }[]} */ (this.stmt.bucketTop.all(spec.kind, spec.capacity, spec.capacity, now, spec.rate, now, spec.rate, policy, now, ...CounterStore.#after(after), limit))
+      .map((r) => ({ subject: r.subject, used: Number(r.used) }));
   }
 
   /**
@@ -124,11 +128,17 @@ export class CounterStore {
   }
 
   /**
-   * Subjects with the highest sliding-window usage right now.
+   * Subjects with the highest sliding-window usage right now, unrounded.
    * @param {string} policy @param {number} window @param {number} curStart @param {number} weight @param {number} limit
+   * @param {{ used: number, subject: string }|null} [after] Keyset position: rows ranked after it (lower usage, or the same usage and a later subject).
    */
-  top(policy, window, curStart, weight, limit) {
-    return /** @type {{ subject: string, used: number }[]} */ (this.stmt.top.all(curStart, weight, policy, window, curStart - window * 1000, curStart, limit)).map((r) => ({ subject: r.subject, used: Math.round(Number(r.used) * 100) / 100 }));
+  top(policy, window, curStart, weight, limit, after = null) {
+    return /** @type {{ subject: string, used: number }[]} */ (this.stmt.top.all(curStart, weight, policy, window, curStart - window * 1000, curStart, ...CounterStore.#after(after), limit)).map((r) => ({ subject: r.subject, used: Number(r.used) }));
+  }
+
+  /** The four bound values of the keyset clause. @param {{ used: number, subject: string }|null} after */
+  static #after(after) {
+    return after ? [after.used, after.used, after.used, after.subject] : [null, null, null, null];
   }
 
   total() {

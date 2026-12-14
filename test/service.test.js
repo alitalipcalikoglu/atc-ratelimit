@@ -77,7 +77,10 @@ test('Service: usage, reset, top, stats, cleanup and policy removal', () => {
   service.createPolicy({ name: 'api', limits: API }, 'admin');
   for (const [s, n] of [['a', 3], ['b', 2], ['c', 1]]) for (let i = 0; i < Number(n); i++) service.check({ policy: 'api', subject: String(s) });
   service.check({ policy: 'api', subject: 'a' });
-  assert.deepEqual(service.top('api', undefined, 10), { window: 60, limit: 3, items: [{ subject: 'a', used: 3 }, { subject: 'b', used: 2 }, { subject: 'c', used: 1 }] });
+  assert.deepEqual(service.top('api', undefined, 10), { window: 60, limit: 3, items: [{ subject: 'a', used: 3 }, { subject: 'b', used: 2 }, { subject: 'c', used: 1 }], next: null });
+  const first = service.top('api', undefined, 2);
+  assert.deepEqual([first.items.map((i) => i.subject), first.next], [['a', 'b'], { used: 2, subject: 'b' }]);
+  assert.deepEqual(service.top('api', undefined, 2, first.next), { window: 60, limit: 3, items: [{ subject: 'c', used: 1 }], next: null }, 'keyset: the page after b');
   assert.throws(() => service.top('api', 7, 10), (e) => e instanceof RateLimitError && e.code === 'UNKNOWN_WINDOW');
   assert.equal(service.resetUsage('api', 'a'), 2);
   assert.equal(service.usage('api', 'a').decision.remaining, 3);

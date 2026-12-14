@@ -49,11 +49,12 @@ The subject is any string your caller chooses (up to 200 characters, no control 
 ## List and read
 
 ```bash
-rcurl $RL/v1/policies
+rcurl "$RL/v1/policies?limit=50"
+rcurl "$RL/v1/policies?limit=50&cursor=<nextCursor>"
 rcurl $RL/v1/policies/api
 ```
 
-Every policy reports `overrides`, `activeSubjects` (subjects with a counter in a live window) and `last24h` decisions.
+The list is `{ items, nextCursor }`, ordered by name, `limit` 1-200 (default 50); `nextCursor` is opaque (anything else is `400 INVALID_CURSOR`) and `null` on the last page. Every policy reports `overrides`, `activeSubjects` (subjects with a counter in a live window) and `last24h` decisions.
 
 ## Change limits
 

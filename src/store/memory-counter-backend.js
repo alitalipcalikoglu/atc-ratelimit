@@ -200,20 +200,20 @@ export class MemoryCounterBackend extends CounterBackend {
     return n;
   }
 
-  /** @param {string} policy @param {import('../types.js').BucketSpec} spec @param {number} now @param {number} limit */
-  topBuckets(policy, spec, now, limit) {
+  /** @param {string} policy @param {import('../types.js').BucketSpec} spec @param {number} now @param {number} limit @param {{ used: number, subject: string }|null} [after] */
+  topBuckets(policy, spec, now, limit, after = null) {
     const rows = [];
     for (const b of this.buckets.values()) {
       if (b.policy !== policy || b.idleAt <= now) continue;
       const level = Bucket.level(spec, b, now);
       const used = spec.kind === 'token' ? spec.capacity - level : level;
-      if (used > 0) rows.push({ subject: b.subject, used: Math.round(used * 100) / 100 });
+      if (used > 0 && MemoryCounterBackend.#isAfter(used, b.subject, after)) rows.push({ subject: b.subject, used });
     }
     return rows.sort((a, b) => b.used - a.used || (a.subject < b.subject ? -1 : 1)).slice(0, limit);
   }
 
-  /** @param {string} policy @param {number} window @param {number} curStart @param {number} weight @param {number} limit */
-  top(policy, window, curStart, weight, limit) {
+  /** @param {string} policy @param {number} window @param {number} curStart @param {number} weight @param {number} limit @param {{ used: number, subject: string }|null} [after] */
+  top(policy, window, curStart, weight, limit, after = null) {
     /** @type {Map<string, number>} */
     const used = new Map();
     const prevStart = curStart - window * 1000;
@@ -221,8 +221,13 @@ export class MemoryCounterBackend extends CounterBackend {
       if (r.policy !== policy || r.window !== window || (r.windowStart !== curStart && r.windowStart !== prevStart)) continue;
       used.set(r.subject, (used.get(r.subject) ?? 0) + (r.windowStart === curStart ? r.count : r.count * weight));
     }
-    return [...used].filter(([, u]) => u > 0).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, limit)
-      .map(([subject, u]) => ({ subject, used: Math.round(u * 100) / 100 }));
+    return [...used].filter(([s, u]) => u > 0 && MemoryCounterBackend.#isAfter(u, s, after)).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, limit)
+      .map(([subject, u]) => ({ subject, used: u }));
+  }
+
+  /** Ranked after the keyset position: lower usage, or the same usage and a later subject. @param {number} used @param {string} subject @param {{ used: number, subject: string }|null} after */
+  static #isAfter(used, subject, after) {
+    return !after || used < after.used || (used === after.used && subject > after.subject);
   }
 
   /** @param {string} policy @param {number} now */

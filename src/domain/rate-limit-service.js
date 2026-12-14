@@ -357,23 +357,35 @@ export class RateLimitService {
   }
 
   /**
-   * Subjects with the highest usage in one window of the policy.
+   * One page of the subjects with the highest usage in one window of the policy, highest first (ties
+   * by subject). The ranking is computed at each call, so pages are a snapshot of their own moment: a
+   * subject whose usage moves between two calls can show up twice or not at all.
    * @param {string} policy
    * @param {number|undefined} window   Defaults to the policy's first (shortest) window.
    * @param {number} limit
+   * @param {{ used: number, subject: string }|null} [after] The `next` position of the previous page.
+   * @returns {{ window: number, limit: number, items: { subject: string, used: number }[], next: { used: number, subject: string }|null }}
    */
-  top(policy, window, limit) {
+  top(policy, window, limit, after = null) {
     const row = this.policies.require(policy);
     const bucket = PolicySpec.bucketOf(row);
+    /** @type {{ window: number, limit: number }} */ let head;
+    /** @type {{ subject: string, used: number }[]} */ let rows;
     if (bucket) {
       if (window !== undefined && window !== 0) throw new RateLimitError('UNKNOWN_WINDOW', `policy "${policy}" is a ${row.algorithm}; it has no windows`);
-      return { window: 0, limit: bucket.capacity, items: this.backend.topBuckets(policy, bucket, this.now(), limit) };
+      head = { window: 0, limit: bucket.capacity };
+      rows = this.backend.topBuckets(policy, bucket, this.now(), limit + 1, after);
+    } else {
+      const limits = Limits.parse(row.limits);
+      const l = window === undefined ? limits[0] : limits.find((x) => x.window === window);
+      if (!l) throw new RateLimitError('UNKNOWN_WINDOW', `policy "${policy}" has no ${window} s window`);
+      const now = this.now();
+      head = { window: l.window, limit: l.limit };
+      rows = this.backend.top(policy, l.window, SlidingWindow.start(l, now), SlidingWindow.weight(l, now), limit + 1, after);
     }
-    const limits = Limits.parse(row.limits);
-    const l = window === undefined ? limits[0] : limits.find((x) => x.window === window);
-    if (!l) throw new RateLimitError('UNKNOWN_WINDOW', `policy "${policy}" has no ${window} s window`);
-    const now = this.now();
-    return { window: l.window, limit: l.limit, items: this.backend.top(policy, l.window, SlidingWindow.start(l, now), SlidingWindow.weight(l, now), limit) };
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    return { ...head, items: page.map((r) => ({ subject: r.subject, used: Math.round(r.used * 100) / 100 })), next: rows.length > limit && last ? { used: last.used, subject: last.subject } : null };
   }
 
   /**
