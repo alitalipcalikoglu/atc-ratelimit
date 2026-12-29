@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import rateLimit from '@fastify/rate-limit';
 import Fastify from 'fastify';
-import { AuditClient } from '@atc-web/atc-service-core/audit';
+import { AuditClient, AuditMetrics } from '@atc-web/atc-service-core/audit';
 import { createErrorHandler, jsonParser, registerInfo, registerOpenApi, registerProbes, registerRequestContext, requestOptions } from '@atc-web/atc-service-core/fastify';
 import { Idempotency } from '@atc-web/atc-service-core/idempotency';
 import { Cursor } from '@atc-web/atc-service-core/pagination';
@@ -9,7 +9,6 @@ import { RateLimitError } from '../domain/errors.js';
 import { ApiKeyAuth } from './api-key-auth.js';
 import { Schemas } from './schemas.js';
 import { Views } from './views.js';
-import { AuditMetrics } from '../audit-metrics.js';
 import { MemoryCounterBackend } from '../store/memory-counter-backend.js';
 import { RateLimitService } from '../domain/rate-limit-service.js';
 

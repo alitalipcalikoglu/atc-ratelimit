@@ -10,7 +10,7 @@ caller or the gateway.
 
 ## Dependencies
 - `atc-audit` (`AUDIT_URL` + `AUDIT_API_KEY`): optional, both-or-neither. Same mechanism as `atc-flags` and
-  `atc-shortlink` — `src/net/audit-client.js` is byte-identical across all three (verified with `diff`).
+  `atc-shortlink` — the shared `AuditClient` of `@atc-web/atc-service-core/audit`.
   Unset: writes still succeed. Set: write events (policy/override create, update, delete, subject
   reset) are buffered in memory and flushed on a background 2s timer, never on the request path —
   an unreachable or slow audit service never slows down or fails a check, release, or management
@@ -89,7 +89,9 @@ audit flush. PM2 `kill_timeout: 20000`ms stays above the default force-exit (`te
 ## Retry policy
 Only the audit forwarding path retries, off the request path, on a background timer. Identical
 numbers to `atc-flags`/`atc-shortlink` (byte-identical `AuditClient`): `MAX_ATTEMPTS = 6`, backoff `min(30_000,
-500 * 2 ** attempt)`ms, no jitter; non-429 4xx drops the batch permanently; 429/5xx/network
+500 * 2 ** attempt)`ms, no jitter; an event the audit service finds invalid (400, 413, 422) is isolated by halving the
+batch and dropped alone; 401/403/404/redirects keep every event and pause the timer (5 s doubling to
+5 min); 408/425/429/5xx/network
 error/timeout keeps it buffered for the next `flushMs = 2_000`ms tick once all attempts in the
 current call are exhausted. There is no retry logic anywhere else in this service — `checkMany` and
 `release` are single-shot SQLite transactions with no internal retry (SQLite's own `busy_timeout =
@@ -172,8 +174,12 @@ after that backup are lost and callers checking against a policy created after t
 - `ratelimit_db_bytes` — durable, `Database.sizeBytes()` (`page_count * page_size`).
 - `ratelimit_process_uptime_seconds` — process-local, resets on restart.
 
+`audit_forward_enabled`, `audit_forward_events_total{result}`, `audit_forward_pending` and
+`audit_forward_refused_status` cover audit forwarding (process-local, reset on restart):
+alert on a rising `dropped`, a `pending` that does not drain or a non-zero `refused_status`.
+
 ## Logging
-Same as `atc-flags`/`atc-shortlink`: Fastify default request logger, `requestIdHeader: 'x-request-id'`,
+Same as `atc-flags`/`atc-shortlink`: Fastify default request logger, inbound `X-Request-Id` up to 128 characters,
 `genReqId: randomUUID`, `reqId` on every log line per
 [OBSERVABILITY.md](../../atc-stack/docs/OBSERVABILITY.md), `req.headers.authorization` redacted. Not
 emitted: `traceId`, `spanId`, `route`/`op`, `durationMs` (Fastify's `responseTime` field, different
@@ -181,7 +187,7 @@ name), `upstream`/`upstreamMs` (no proxied calls), `service`, `version`. `code` 
 error body but only additionally logged for 500s via `request.log.error({ err }, 'unhandled error')`.
 
 ## Tracing
-Accepts whatever `X-Request-Id` the caller sends (no trust gate — internal service reached only via
+Accepts whatever `X-Request-Id` of up to 128 characters the caller sends, replacing a longer one (no trust gate — internal service reached only via
 gateway, console or peers) and generates one when absent. Also parses an inbound `traceparent` via
 `@atc-web/atc-service-core`'s `registerRequestContext`, trust-gated on `TRUST_PROXY` (same boundary as
 `X-Forwarded-*`): trusted, the caller's trace-id is continued with a fresh span-id; untrusted or
