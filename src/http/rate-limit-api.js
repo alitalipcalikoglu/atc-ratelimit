@@ -108,10 +108,15 @@ export class RateLimitApi {
     const subject = (/** @type {FastifyRequest} */ r) => /** @type {{ subject: string }} */ (r.params).subject;
     const query = (/** @type {FastifyRequest} */ r) => /** @type {Record<string, string|undefined>} */ (r.query);
     const visible = (/** @type {FastifyRequest} */ r) => { const scope = r.apiKey.policies; return this.policies.all().filter((p) => !scope || scope.includes(p.name)); };
-    const view = (/** @type {import('../types.js').PolicyRow} */ p) => {
-      const t = s.totals24h().get(p.name);
-      return Views.policy(p, { overrides: this.overrides.count(p.name), blocks: this.blocks.count(p.name, s.now()), subjects: s.activeSubjects(p.name), allowed: t?.allowed, denied: t?.denied });
+    /** The totals query covers every policy: one per request, however many are shown. */
+    const views = (/** @type {import('../types.js').PolicyRow[]} */ rows) => {
+      const totals = s.totals24h();
+      return rows.map((p) => {
+        const t = totals.get(p.name);
+        return Views.policy(p, { overrides: this.overrides.count(p.name), blocks: this.blocks.count(p.name, s.now()), subjects: s.activeSubjects(p.name), allowed: t?.allowed, denied: t?.denied });
+      });
     };
+    const view = (/** @type {import('../types.js').PolicyRow} */ p) => views([p])[0];
 
     // ---- checks
     api.post('/check', { ...check, schema: { body: Schemas.check } }, async (request) => {
@@ -145,7 +150,7 @@ export class RateLimitApi {
       const after = q.cursor ? Cursor.decode(String(q.cursor), RateLimitApi.isNameCursor).n : '';
       const rows = visible(request).filter((p) => p.name > after).sort((a, b) => (a.name < b.name ? -1 : 1)).slice(0, limit + 1);
       const page = rows.slice(0, limit);
-      return { items: page.map(view), nextCursor: rows.length > limit ? Cursor.encode({ n: page[page.length - 1].name }) : null };
+      return { items: views(page), nextCursor: rows.length > limit ? Cursor.encode({ n: page[page.length - 1].name }) : null };
     });
     api.get('/policies/:name', { ...read, schema: { params: Schemas.nameParams } }, async (request) => ({ policy: view(s.getPolicy(name(request))) }));
     api.patch('/policies/:name', { config: { audit: AuditClient.route('atc-ratelimit.policy.update', (r) => ({ type: 'policy', id: /** @type {any} */ (r.params).name }), (r) => ({ patch: r.body })) }, ...write, schema: { params: Schemas.nameParams, body: Schemas.patchPolicy } }, async (request) => ({ policy: view(s.updatePolicy(name(request), /** @type {any} */ (request.body))) }));
@@ -210,7 +215,7 @@ export class RateLimitApi {
     api.delete('/policies/:name/subjects/:subject/usage', { config: { audit: AuditClient.route('atc-ratelimit.subject.reset', (r) => ({ type: 'subject', id: /** @type {any} */ (r.params).subject }), (r, b) => ({ policy: /** @type {any} */ (r.params).name, removed: b?.removed })) }, ...write, schema: { params: Schemas.subjectParams } }, async (request) => ({ removed: s.resetUsage(name(request), subject(request)) }));
 
     api.get('/stats', read, async (request) => {
-      const items = visible(request).map(view);
+      const items = views(visible(request));
       return { policies: items.length, last24h: { allowed: items.reduce((a, p) => a + p.last24h.allowed, 0), denied: items.reduce((a, p) => a + p.last24h.denied, 0) }, counters: s.counterTotal(), backend: this.config.counterBackend, dbBytes: this.db.sizeBytes(), items: items.map((p) => ({ name: p.name, limits: p.limits, overrides: p.overrides, activeSubjects: p.activeSubjects, last24h: p.last24h })) };
     });
   }

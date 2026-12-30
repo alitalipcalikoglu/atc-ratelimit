@@ -145,6 +145,8 @@ export class RateLimitService {
     this.backend.forget(name);
     this.policies.delete(name);
     this.tally.delete(name);
+    this.dryRunDenials.delete(name);
+    this.blockedChecks.delete(name);
   }
 
   // ---- overrides

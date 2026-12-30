@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { RateLimitError } from '../src/domain/errors.js';
-import { testService } from './helpers.js';
+import { CHECK_KEY, READ_KEY, RW_KEY, bearer, buildApp, testService } from './helpers.js';
 
 const T = Date.parse('2026-09-17T10:00:00Z');
 const API = [{ window: 60, limit: 3 }, { window: 3600, limit: 5 }];
@@ -219,4 +219,32 @@ test('Service: release rejects a consumedAt in the future or older than two span
   assert.throws(() => service.release({ policy: 'api', subject: 'u1', consumedAt: at(clock.t + 10_000) }), (e) => e instanceof RateLimitError && e.code === 'INVALID_CONSUMED_AT');
   assert.throws(() => service.release({ policy: 'api', subject: 'u1', consumedAt: at(clock.t - 121_000) }), (e) => e instanceof RateLimitError && e.code === 'INVALID_CONSUMED_AT');
   assert.equal(service.release({ policy: 'api', subject: 'u1', consumedAt: at(d.consumedAt) }).remaining, 5);
+});
+
+test('regression: the policy list and the statistics read the 24 h totals once, not once per policy', async () => {
+  const { app, backend } = await buildApp();
+  for (const name of ['a', 'b', 'c']) await app.inject({ method: 'POST', url: '/v1/policies', headers: bearer(RW_KEY), payload: { name, limits: [{ limit: 1, window: 60 }] } });
+  await app.inject({ method: 'POST', url: '/v1/check', headers: bearer(CHECK_KEY), payload: { policy: 'b', subject: 's' } });
+  let reads = 0;
+  const totals = backend.totals.bind(backend);
+  backend.totals = (since) => { reads += 1; return totals(since); };
+  const list = await app.inject({ url: '/v1/policies', headers: bearer(READ_KEY) });
+  assert.deepEqual(list.json().items.map((/** @type {any} */ p) => p.last24h.allowed), [0, 1, 0]);
+  assert.equal(reads, 1);
+  assert.equal((await app.inject({ url: '/v1/stats', headers: bearer(READ_KEY) })).json().last24h.allowed, 1);
+  assert.equal(reads, 2);
+  await app.close();
+});
+
+test('regression: a deleted policy takes its dry-run and block counters with it', async () => {
+  const { app, service } = await buildApp();
+  service.createPolicy({ name: 'gone', limits: [{ limit: 1, window: 60 }] }, 't');
+  service.dryRunDenials.set('gone', 3);
+  service.blockedChecks.set('gone', 2);
+  service.removePolicy('gone');
+  const metrics = (await app.inject({ url: '/metrics', headers: bearer(READ_KEY) })).body;
+  assert.doesNotMatch(metrics, /policy="gone"/);
+  service.createPolicy({ name: 'gone', limits: [{ limit: 1, window: 60 }], dryRun: true }, 't');
+  assert.match((await app.inject({ url: '/metrics', headers: bearer(READ_KEY) })).body, /^ratelimit_dry_run_denials_total\{policy="gone"\} 0$/m, 'a new policy of the same name starts at 0');
+  await app.close();
 });
