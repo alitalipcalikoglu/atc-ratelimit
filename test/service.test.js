@@ -12,7 +12,7 @@ test('Service: check consumes across windows, denies with the most restrictive w
   const c = () => service.check({ policy: 'api', subject: 'u1' });
   assert.deepEqual([c().remaining, c().remaining, c().remaining], [2, 1, 0]);
   let d = c();
-  assert.deepEqual([d.allowed, d.limit, d.remaining, d.retryAfter, d.source, d.blocked], [false, 3, 0, 60, 'policy', false]);
+  assert.deepEqual([d.allowed, d.limit, d.remaining, d.retryAfter, d.source, d.blocked], [false, 3, 0, 80, 'policy', false]);
   clock.t = T + 60_000;
   d = c();
   assert.deepEqual([d.allowed, d.retryAfter], [false, 20], 'previous window still weighs fully');
@@ -21,7 +21,7 @@ test('Service: check consumes across windows, denies with the most restrictive w
   clock.t = T + 120_000;
   assert.equal(c().allowed, true);
   d = c();
-  assert.deepEqual([d.allowed, d.limit, d.remaining, d.retryAfter, d.limits.map((l) => l.allowed)], [false, 5, 0, 3480, [true, false]], 'hourly window denies');
+  assert.deepEqual([d.allowed, d.limit, d.remaining, d.retryAfter, d.limits.map((l) => l.allowed)], [false, 5, 0, 4200, [true, false]], 'hourly window denies');
   assert.equal(service.check({ policy: 'api', subject: 'u2' }, { peek: true }).remaining, 2);
   assert.equal(service.check({ policy: 'api', subject: 'u2' }, { peek: true }).remaining, 2, 'peek does not consume');
   assert.equal(service.tally.get('api')?.allowed, 5);
@@ -206,7 +206,7 @@ test('Service: a denied batch reports current state and one shared retryAfter; a
   service.checkMany(checks);
   const r = service.checkMany(checks);
   assert.equal(r.allowed, false);
-  assert.deepEqual(r.results.map((d) => [d.allowed, d.remaining, d.retryAfter]), [[false, 4, 60], [false, 0, 60]], 'api still has 4 left (nothing consumed), both wait for login');
+  assert.deepEqual(r.results.map((d) => [d.allowed, d.remaining, d.retryAfter]), [[false, 4, 120], [false, 0, 120]], 'api still has 4 left (nothing consumed), both wait for login');
   service.setOverride('login', 'u1', { limits: [{ window: 60, limit: 0 }] }, 'admin');
   assert.deepEqual(service.checkMany(checks).results.map((d) => d.retryAfter), [null, null]);
 });

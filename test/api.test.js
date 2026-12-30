@@ -62,7 +62,7 @@ test('API: policy lifecycle, checks, batch, release, overrides, usage, top, stat
   assert.deepEqual([d.allowed, d.limit, d.remaining, d.retryAfter, d.resetAt, d.limits.length, d.source], [true, 3, 2, 0, '2026-09-17T10:01:00.000Z', 2, 'policy']);
   await check({ policy: 'api', subject: '203.0.113.7', cost: 2 });
   d = json(await check({ policy: 'api', subject: '203.0.113.7' }));
-  assert.deepEqual([d.allowed, d.remaining, d.retryAfter], [false, 0, 60]);
+  assert.deepEqual([d.allowed, d.remaining, d.retryAfter], [false, 0, 80]);
   assert.equal(json(await check({ policy: 'api', subject: '203.0.113.7', peek: true })).allowed, false);
   assert.equal(json(await check({ policy: 'api', subject: 'other', peek: true })).remaining, 2);
   assert.equal(json(await check({ policy: 'api', subject: 'other', peek: true })).remaining, 2, 'peek does not consume');

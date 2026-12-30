@@ -41,7 +41,7 @@ rcurl -X POST $RL/v1/check -d '{ "policy": "api", "subject": "key_7f3a" }'
 }
 ```
 
-Nothing was consumed. Wait `retryAfter` seconds; the hint accounts for the previous window fading out, so retrying exactly then succeeds unless other requests arrived in between.
+Nothing was consumed. Wait `retryAfter` seconds, not until `resetAt`: a full window still weighs in the next one and has to fade out there. The hint accounts for that, so retrying exactly then succeeds unless other requests arrived in between.
 
 ## Cost
 

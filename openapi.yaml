@@ -1223,7 +1223,7 @@ components:
           description: End of the current window.
         retryAfter:
           type: [integer, "null"]
-          description: Seconds until the requested cost would fit. Null when this window is hard-blocked (limit 0).
+          description: Seconds until the requested cost would fit; may lie after `resetAt`, because the window's own count then still weighs in the next one. Null when this window is hard-blocked (limit 0).
     Decision:
       type: object
       required: [policy, subject, allowed, cost, source, algorithm, dryRun, wouldDeny, reason, blocked, limit, remaining, resetAt, retryAfter, limits, consumedAt]

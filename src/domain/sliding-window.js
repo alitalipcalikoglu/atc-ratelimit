@@ -45,12 +45,19 @@ export class SlidingWindow {
     let retryAfter = 0;
     if (!allowed) {
       if (l.limit === 0) retryAfter = null;
-      else if (prev > 0 && cur + cost <= l.limit) {
-        // Wait until the previous window has decayed enough: prev * weight' + cur + cost = limit.
-        const weightNeeded = (l.limit - cur - cost) / prev;
-        retryAfter = Math.max(1, Math.ceil((start + w * (1 - weightNeeded) - now) / 1000));
-      } else retryAfter = Math.max(1, Math.ceil((resetAt - now) / 1000));
+      else {
+        const room = l.limit - cost;
+        // While this window lasts only the previous one decays; when its own count is what is in the
+        // way, that count becomes the previous one at `resetAt` and has to decay in turn.
+        const at = cur <= room ? start + SlidingWindow.#decay(w, prev, room - cur) : resetAt + SlidingWindow.#decay(w, cur, room);
+        retryAfter = Math.max(1, Math.ceil((at - now) / 1000));
+      }
     }
     return { window: l.window, limit: l.limit, used: Math.round(used * 100) / 100, remaining: Math.max(0, Math.floor(l.limit - used - (allowed ? cost : 0))), allowed, resetAt, retryAfter };
+  }
+
+  /** Milliseconds into a window of `w` ms until a previous count weighs no more than `room`. @param {number} w @param {number} count @param {number} room */
+  static #decay(w, count, room) {
+    return count <= room ? 0 : w - Math.floor((Math.max(0, room) * w) / count);
   }
 }
