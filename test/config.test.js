@@ -33,9 +33,9 @@ test('contract: admin is a role that checks, reads and writes; PORT 0 only with 
   assert.throws(() => Config.fromEnv({ ...testEnv(), ALLOW_EPHEMERAL_PORT: '', PORT: '0' }), /ALLOW_EPHEMERAL_PORT/);
 });
 
-test('Config: TRUST_PROXY_HOPS counts the proxies in front, a leftover TRUST_PROXY stops the start', () => {
+test('Config: TRUSTED_PROXIES lists the proxies whose headers count, a leftover TRUST_PROXY or TRUST_PROXY_HOPS stops the start', () => {
   const load = (/** @type {Record<string, string>} */ o) => Config.fromEnv(testEnv(o));
-  assert.equal(load({}).trustProxyHops, 0);
-  assert.equal(load({ TRUST_PROXY_HOPS: '2' }).trustProxyHops, 2);
-  for (const [name, value] of [['TRUST_PROXY', 'true'], ['TRUST_PROXY', 'false'], ['TRUST_PROXY_HOPS', '11'], ['TRUST_PROXY_HOPS', 'true']]) assert.throws(() => load({ [name]: value }), ConfigError);
+  assert.deepEqual(load({}).trustedProxies, []);
+  assert.deepEqual(load({ TRUSTED_PROXIES: '127.0.0.1, 10.0.0.0/24' }).trustedProxies, ['127.0.0.1', '10.0.0.0/24']);
+  for (const [name, value] of [['TRUST_PROXY', 'true'], ['TRUST_PROXY', 'false'], ['TRUST_PROXY_HOPS', '1'], ['TRUST_PROXY_HOPS', '0'], ['TRUSTED_PROXIES', 'atc-gateway'], ['TRUSTED_PROXIES', '0.0.0.0/0']]) assert.throws(() => load({ [name]: value }), ConfigError);
 });
