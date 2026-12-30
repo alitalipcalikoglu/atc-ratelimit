@@ -97,7 +97,9 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md).
 
 ## Configuration
 
-Environment only; see [.env.example](.env.example). Required: `RATELIMIT_API_KEYS`. Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`; `30s` and the other duration forms are accepted) is how long the audit backlog may keep being delivered after SIGTERM; the force-exit budget is 5 000 + `COUNTER_FLUSH_MS` + `AUDIT_DRAIN_MS` + 5 000 = 16 000 ms by default and PM2's `kill_timeout` (20 000) must stay above it, see [docs/READINESS.md](docs/READINESS.md). Notable: `POLICY_SEEDS` (`name=limit/window[+…]`, policies created at start when missing, never changed afterwards; the stack seeds the ones its gateway routes use), `MAX_LIMITS` (windows per policy), `MAX_WINDOW_SEC`, `MAX_COST`, `MAX_BATCH`, `CLEANUP_INTERVAL_SEC`, `STATS_RETENTION_DAYS`, `COUNTER_BACKEND` (`sqlite` default, or `memory`: counters in memory, flushed every `COUNTER_FLUSH_MS`, one process only; see "Scaling model"), `RATE_LIMIT_MAX` (the service's own per-key limit), `TRUST_PROXY`, `TLS_CERT_PATH` / `TLS_KEY_PATH`.
+Environment only; see [.env.example](.env.example). Required: `RATELIMIT_API_KEYS`. Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`; `30s` and the other duration forms are accepted) is how long the audit backlog may keep being delivered after SIGTERM; the force-exit budget is 5 000 + `COUNTER_FLUSH_MS` + `AUDIT_DRAIN_MS` + 5 000 = 16 000 ms by default and PM2's `kill_timeout` (20 000) must stay above it, see [docs/READINESS.md](docs/READINESS.md). Notable: `POLICY_SEEDS` (`name=limit/window[+…]`, policies created at start when missing, never changed afterwards; the stack seeds the ones its gateway routes use), `MAX_LIMITS` (windows per policy), `MAX_WINDOW_SEC`, `MAX_COST`, `MAX_BATCH`, `CLEANUP_INTERVAL_SEC`, `STATS_RETENTION_DAYS`, `COUNTER_BACKEND` (`sqlite` default, or `memory`: counters in memory, flushed every `COUNTER_FLUSH_MS`, one process only; see "Scaling model"), `RATE_LIMIT_MAX` (the service's own per-key limit), `TRUST_PROXY_HOPS`, `TLS_CERT_PATH` / `TLS_KEY_PATH`.
+
+`TRUST_PROXY_HOPS` (default `0`) is the number of reverse proxies in front of this service that append to `X-Forwarded-For`; the client address is the entry the outermost of them added, and the socket's own address when the header has fewer entries. Behind atc-gateway that is `1` plus the gateway's own `TRUST_PROXY_HOPS`. The former `TRUST_PROXY` is refused at startup.
 
 ## Security notes
 
@@ -215,7 +217,7 @@ See [docs/READINESS.md](docs/READINESS.md) for the full contract.
 ## Observability
 
 Requests are logged with `reqId` (accepts or generates `X-Request-Id`) and `traceId`/`spanId` (a
-trusted inbound `traceparent`, gated on `TRUST_PROXY`, continues the caller's trace with a fresh
+trusted inbound `traceparent`, gated on `TRUST_PROXY_HOPS`, continues the caller's trace with a fresh
 span-id for this hop — `atc-gateway`'s own `rate-limit-client.js` explicitly propagates its trace on
 every policy check; see [OBSERVABILITY.md](../atc-stack/docs/OBSERVABILITY.md)). `/health` is a static check; `/ready` pings the database, cached for 10s. Note
 that `/metrics`' `ratelimit_decisions_total` is a process-local counter that resets on restart and

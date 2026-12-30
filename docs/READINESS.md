@@ -189,7 +189,7 @@ error body but only additionally logged for 500s via `request.log.error({ err },
 ## Tracing
 Accepts whatever `X-Request-Id` of up to 128 characters the caller sends, replacing a longer one (no trust gate — internal service reached only via
 gateway, console or peers) and generates one when absent. Also parses an inbound `traceparent` via
-`@atc-web/atc-service-core`'s `registerRequestContext`, trust-gated on `TRUST_PROXY` (same boundary as
+`@atc-web/atc-service-core`'s `registerRequestContext`, trust-gated on `TRUST_PROXY_HOPS` (same boundary as
 `X-Forwarded-*`): trusted, the caller's trace-id is continued with a fresh span-id; untrusted or
 malformed, a fresh trace is started. Both `traceId`/`spanId` are logged on every request line.
 `atc-gateway`'s own `rate-limit-client.js` explicitly sends its own `traceparent`/`X-Request-Id` on
