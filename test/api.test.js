@@ -158,3 +158,16 @@ test('API: a batch over MAX_BATCH fails validation (400)', async (t) => {
   const res = await app.inject({ method: 'POST', url: '/v1/check/batch', headers: bearer(RW_KEY), payload: { checks: [{ policy: 'api', subject: 'a' }, { policy: 'api', subject: 'b' }, { policy: 'api', subject: 'c' }] } });
   assert.deepEqual([res.statusCode, res.json().error.code], [400, 'VALIDATION_FAILED']);
 });
+
+test('API: a subject of the full length and script is reachable in a path', async (t) => {
+  const { app } = await buildApp();
+  t.after(() => app.close());
+  const as = (/** @type {any} */ method, /** @type {string} */ url, /** @type {any} */ payload = undefined) => app.inject({ method, url, headers: bearer(RW_KEY), ...(payload ? { payload } : {}) });
+  assert.equal((await as('POST', '/v1/policies', { name: 'api', limits: API })).statusCode, 201);
+  for (const subject of [`user:${'a'.repeat(195)}`, 'ş'.repeat(200), '\u{1F600}'.repeat(100), 'a/b?c%d']) {
+    const path = `/v1/policies/api/subjects/${encodeURIComponent(subject)}`;
+    assert.equal((await as('GET', path)).statusCode, 200, subject);
+    assert.equal((await as('PUT', `/v1/policies/api/overrides/${encodeURIComponent(subject)}`, { limits: API })).statusCode < 300, true, subject);
+    assert.equal((await as('DELETE', `/v1/policies/api/overrides/${encodeURIComponent(subject)}`)).statusCode, 204, subject);
+  }
+});

@@ -61,6 +61,9 @@ export class RateLimitApi {
       ...(config.tls ? { https: { cert: readFileSync(config.tls.certPath), key: readFileSync(config.tls.keyPath), minVersion: 'TLSv1.2' } } : {}),
       ...requestOptions({ trustedProxies: config.trustedProxies, logger: this.logger, logLevel: config.logLevel }),
       bodyLimit: config.bodyLimit,
+      // A subject is up to 200 characters of any script; the router measures the percent-encoded form, up to 12 characters per
+      // code point. Its default of 100 refused a long or non-Latin one.
+      routerOptions: { maxParamLength: Schemas.subject.maxLength * 12 },
       ajv: { customOptions: { removeAdditional: false, coerceTypes: false } },
     });
     registerRequestContext(app, { trustedProxies: config.trustedProxies });
